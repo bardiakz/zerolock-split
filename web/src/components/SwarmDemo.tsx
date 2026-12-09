@@ -2,23 +2,49 @@
 
 import { addressUrl, txUrl } from "@aevum-kit/aevum";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { short } from "@/lib/order";
 
-type Scenario = "settle" | "revoke" | "tamper";
 interface DemoStatus {
   enabled: boolean; contract: string; relayer?: string; relayerGas?: string;
   merchant?: string; merchantBalance?: string; sharePerAgent?: string; targetTotal?: string;
   agentsOnly?: boolean;
   agents?: { name: string; address: string; agentId: string; balance: string }[];
 }
-interface DemoResult {
-  scenario: Scenario; blocked: boolean; poolId: string; txHash?: string; revokeTxHash?: string;
-  blockNumber?: string; revokedBy?: string; attemptedMerchant?: string; revertReason?: string;
-  targetTotal?: string; error?: string;
+
+interface StagedPledgeView {
+  signed: boolean;
+  sigPreview: string | null;
+  noncePreview: string | null;
+}
+
+interface StagedPoolView {
+  poolId: string;
+  targetTotal: string;
+  agentsOnly: boolean;
+  deadline: string;
+  revokedByBeta: boolean;
+  revokeTxHash: string | null;
+  revokeBlock: string | null;
+  settled: boolean;
+  pledges: StagedPledgeView[];
+}
+
+interface SettleResult {
+  scenario: "settle" | "revoke" | "tamper" | "partial";
+  blocked: boolean;
+  poolId: string;
+  txHash?: string;
+  revokeTxHash?: string;
+  blockNumber?: string;
+  signedCount?: number;
+  attemptedMerchant?: string;
+  revertReason?: string;
+  targetTotal?: string;
   balancesBefore?: { agents: string[]; merchant: string };
   balancesAfter?: { agents: string[]; merchant: string };
 }
+
 interface GateState {
   httpStatus: number;
   unlocked?: boolean;
@@ -35,37 +61,120 @@ interface GateState {
   resource?: { dataset: string; verified: boolean };
 }
 
-const BUSY_TEXT: Record<Scenario, string> = {
-  settle: "Signing 3 off-chain EIP-3009 pledges → Broadcasting 1 atomic relayer tx on Aevum…",
-  revoke: "Signing 3 pledges → Broadcasting Agent Beta on-chain revokePledge() → Simulating blocked settlement…",
-  tamper: "Signing 3 pledges for legitimate merchant → Simulating rogue relayer merchant swap…",
-};
-
 export function SwarmDemo() {
-  const [busy, setBusy] = useState<Scenario | null>(null);
-  const [result, setResult] = useState<DemoResult | null>(null);
+  const [staged, setStaged] = useState<StagedPoolView | null>(null);
+  const [tamper, setTamper] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [result, setResult] = useState<SettleResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [gate, setGate] = useState<GateState | null>(null);
   const [checkingGate, setCheckingGate] = useState(false);
+  const initialized = useRef(false);
 
   const status = useQuery({
     queryKey: ["demo-swarm-status"],
     queryFn: async () => (await fetch("/api/demo-swarm")).json() as Promise<DemoStatus>,
   });
 
-  async function run(scenario: Scenario) {
-    setBusy(scenario); setErr(null); setResult(null); setGate(null);
+  const createPool = useCallback(async () => {
+    setBusy("Creating fresh poolId on Aevum…");
+    setErr(null);
+    setResult(null);
+    setGate(null);
+    setTamper(false);
     try {
       const res = await fetch("/api/demo-swarm", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scenario }),
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "create" }),
       });
-      const data = (await res.json()) as DemoResult;
-      if (!res.ok || data.error) throw new Error(data.error ?? "Demo call failed.");
+      const data = (await res.json()) as { staged?: StagedPoolView; error?: string };
+      if (!res.ok || !data.staged) throw new Error(data.error ?? "Failed to stage pool.");
+      setStaged(data.staged);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Failed to initialize pool.");
+    } finally {
+      setBusy(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (status.data?.enabled && !initialized.current) {
+      initialized.current = true;
+      void createPool();
+    }
+  }, [status.data?.enabled, createPool]);
+
+  async function signAgent(agentIndex: 0 | 1 | 2 | "all") {
+    if (!staged) return;
+    setBusy(agentIndex === "all" ? "Signing 3 off-chain EIP-3009 pledges (0 gas)…" : `Signing Agent #${agentIndex + 1} off-chain (0 gas)…`);
+    setErr(null);
+    setResult(null);
+    setGate(null);
+    try {
+      const res = await fetch("/api/demo-swarm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "sign", poolId: staged.poolId, agentIndex }),
+      });
+      const data = (await res.json()) as { staged?: StagedPoolView; error?: string };
+      if (!res.ok || !data.staged) throw new Error(data.error ?? "Signing failed.");
+      setStaged(data.staged);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Signing failed.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function revokeBeta() {
+    if (!staged) return;
+    setBusy("Broadcasting Agent Beta revokePledge() on Aevum…");
+    setErr(null);
+    setResult(null);
+    setGate(null);
+    try {
+      const res = await fetch("/api/demo-swarm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "revoke", poolId: staged.poolId }),
+      });
+      const data = (await res.json()) as { staged?: StagedPoolView; error?: string };
+      if (!res.ok || !data.staged) throw new Error(data.error ?? "Revocation failed.");
+      setStaged(data.staged);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Revocation failed.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function settlePool() {
+    if (!staged) return;
+    const label = tamper
+      ? "Simulating rogue relayer merchant swap…"
+      : staged.revokedByBeta
+        ? "Testing settlement against Agent Beta's on-chain revocation…"
+        : signedCount < 3
+          ? `Testing incomplete pool (${signedCount}/3 signed) against targetAmount…`
+          : "Broadcasting 1 atomic relayer tx on Aevum…";
+    setBusy(label);
+    setErr(null);
+    setResult(null);
+    setGate(null);
+    try {
+      const res = await fetch("/api/demo-swarm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "settle", poolId: staged.poolId, tamperMerchant: tamper }),
+      });
+      const data = (await res.json()) as SettleResult & { staged?: StagedPoolView; error?: string };
+      if (!res.ok || data.error) throw new Error(data.error ?? "Settlement failed.");
+      if (data.staged) setStaged(data.staged);
       setResult(data);
       status.refetch();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Request failed.");
+      setErr(e instanceof Error ? e.message : "Settlement failed.");
     } finally {
       setBusy(null);
     }
@@ -85,62 +194,189 @@ export function SwarmDemo() {
   }
 
   const d = status.data;
+  const signedCount = staged ? staged.pledges.filter((p) => p.signed).length : 0;
+  const pledgedUsd = (signedCount * 0.01).toFixed(2);
+  const canSettle = Boolean(staged && !staged.settled && signedCount > 0 && busy === null);
+
+  let settleBtnLabel = `Settle 3-Agent Pool Atomically (${d?.targetTotal ?? "0.03"} tUSD8 · 1 Tx)`;
+  let settleBtnClass = "btn big";
+  if (signedCount === 0) {
+    settleBtnLabel = "Sign at least 1 agent above to test settlement";
+  } else if (tamper) {
+    settleBtnLabel = "Test Tampered Merchant (Expect Nonce Reject)";
+    settleBtnClass = "btn big warn";
+  } else if (staged?.revokedByBeta) {
+    settleBtnLabel = "Test Settlement After Revoke (Expect Atomic Rollback)";
+    settleBtnClass = "btn big warn";
+  } else if (signedCount < 3) {
+    settleBtnLabel = `Test Incomplete Pool (${signedCount}/3 Signed · Expect TargetMismatch)`;
+    settleBtnClass = "btn big secondary";
+  }
+
   return (
-    <section className="card stack" aria-label="Live AI Swarm Demo">
+    <section className="card stack" aria-label="Live Interactive AI Swarm Demo">
       <div className="row-between">
         <div>
-          <p className="eyebrow">End-to-End Live Demo · Zero Wallet Setup · Aevum Testnet (44005)</p>
-          <h2>3-Agent Atomic Swarm Settlement</h2>
+          <p className="eyebrow">Step-by-Step Live Demo · Zero Wallet Setup · Aevum Testnet (44005)</p>
+          <h2>3-Agent Interactive Atomic Pool</h2>
         </div>
-        {d?.agentsOnly && (
-          <span
-            className="tag"
-            style={{ background: "var(--good-chip)", color: "var(--good)", border: "1px solid var(--good-line)" }}
-          >
-            Agents-Only Gate Active
-          </span>
-        )}
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {d?.agentsOnly && (
+            <span
+              className="tag"
+              style={{ background: "var(--good-chip)", color: "var(--good)", border: "1px solid var(--good-line)" }}
+            >
+              Agents-Only Gate Active
+            </span>
+          )}
+          <button type="button" className="btn secondary small" disabled={busy !== null || !d?.enabled} onClick={createPool}>
+            ↻ New Pool
+          </button>
+        </div>
       </div>
-      <p className="fine">
-        Clicking <strong>Settle 3-Agent Pool</strong> runs the complete lifecycle automatically: Agents Alpha, Beta, and Gamma sign off-chain EIP-3009 pledges ({d?.sharePerAgent ?? "0.01"} tUSD8 each, 0 gas), and one relayer transaction settles all 3 atomically to the Merchant Treasury.
-      </p>
+
+      {staged && (
+        <div className="stack" style={{ gap: 8 }}>
+          <div className="row-between">
+            <span className="mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+              Active Pool ID: <strong style={{ color: "var(--text)" }}>{short(staged.poolId)}</strong> · Target: {staged.targetTotal} tUSD8
+            </span>
+            <span className="mono" style={{ fontSize: 12, color: signedCount === 3 ? "var(--good)" : "var(--text-muted)" }}>
+              {signedCount}/3 signed ({pledgedUsd} / {staged.targetTotal} tUSD8 pledged · 0 tUSD8 locked)
+            </span>
+          </div>
+          <div className="progress" aria-label="Off-chain pledge progress">
+            <span style={{ width: `${(signedCount / 3) * 100}%`, background: staged.revokedByBeta ? "var(--warn)" : signedCount === 3 ? "var(--good)" : "var(--accent)" }} />
+          </div>
+        </div>
+      )}
 
       {d?.agents && (
         <div className="lines">
-          {d.agents.map((a) => (
-            <div key={a.address} className="line">
-              <span><strong>{a.name}</strong> <span className="tag">Agent #{a.agentId}</span></span>
-              <span className="mono">{short(a.address)} · <strong>{Number(a.balance).toFixed(2)} tUSD8</strong></span>
-            </div>
-          ))}
-          <div className="rule" />
-          <div className="line">
+          {d.agents.map((a, idx) => {
+            const pledge = staged?.pledges[idx];
+            const isBeta = idx === 1;
+            const isRevoked = isBeta && Boolean(staged?.revokedByBeta);
+            return (
+              <div
+                key={a.address}
+                className="line"
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: "var(--radius-sm)",
+                  background: "var(--surface-2)",
+                  border: `1px solid ${isRevoked ? "var(--warn-line)" : pledge?.signed ? "var(--good-line)" : "var(--line)"}`,
+                }}
+              >
+                <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                  <span>
+                    <strong>{a.name}</strong>{" "}
+                    <span className="tag">Agent #{a.agentId}</span>
+                  </span>
+                  <span className="mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    {short(a.address)} · Balance: <strong style={{ color: "var(--text)" }}>{Number(a.balance).toFixed(2)} tUSD8</strong>
+                    {pledge?.sigPreview && ` · Sig ${pledge.sigPreview}`}
+                  </span>
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  {isRevoked ? (
+                    <span className="tag" style={{ background: "var(--warn-chip)", color: "var(--warn)", border: "1px solid var(--warn-line)" }}>
+                      Revoked On-Chain
+                    </span>
+                  ) : pledge?.signed ? (
+                    <span className="tag" style={{ background: "var(--good-chip)", color: "var(--good)", border: "1px solid var(--good-line)" }}>
+                      Signed Off-Chain (0 gas)
+                    </span>
+                  ) : (
+                    <span className="tag">Unsigned</span>
+                  )}
+
+                  {!pledge?.signed && !staged?.settled && (
+                    <button
+                      type="button"
+                      className="btn secondary small"
+                      disabled={!staged || busy !== null}
+                      onClick={() => signAgent(idx as 0 | 1 | 2)}
+                    >
+                      Sign 0.01
+                    </button>
+                  )}
+
+                  {isBeta && pledge?.signed && !staged?.revokedByBeta && !staged?.settled && (
+                    <button
+                      type="button"
+                      className="btn warn small"
+                      disabled={busy !== null}
+                      onClick={revokeBeta}
+                    >
+                      Revoke On-Chain
+                    </button>
+                  )}
+
+                  {isRevoked && staged?.revokeTxHash && (
+                    <a href={txUrl(staged.revokeTxHash)} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
+                      Revoke Tx ↗
+                    </a>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+
+          <div className="line" style={{ padding: "8px 12px" }}>
             <span>Merchant Treasury ({d.merchant ? short(d.merchant) : "—"})</span>
             <span className="mono"><strong>{Number(d.merchantBalance ?? 0).toFixed(2)} tUSD8</strong></span>
           </div>
         </div>
       )}
 
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-        <button type="button" className="btn big" disabled={!d?.enabled || busy !== null} onClick={() => run("settle")}>
-          {busy === "settle" ? "Settling on Aevum…" : `Settle 3-Agent Pool (${d?.targetTotal ?? "0.03"} tUSD8 · 1 Tx)`}
-        </button>
-        <button type="button" className="btn warn" disabled={!d?.enabled || busy !== null} onClick={() => run("revoke")}>
-          {busy === "revoke" ? "Revoking & Testing…" : "Safety Test: Revoke & Block"}
-        </button>
-        <button type="button" className="btn" disabled={!d?.enabled || busy !== null} onClick={() => run("tamper")}>
-          {busy === "tamper" ? "Simulating Attack…" : "Safety Test: Tampered Merchant"}
-        </button>
-      </div>
+      {staged && !staged.settled && (
+        <div className="stack" style={{ gap: 12 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+            <button
+              type="button"
+              className="btn secondary small"
+              disabled={busy !== null || signedCount === 3}
+              onClick={() => signAgent("all")}
+            >
+              {signedCount === 3 ? "All 3 Agents Signed Off-Chain" : "Quick Action: Sign All 3 Off-Chain (0 Gas)"}
+            </button>
 
-      <p className="fine" style={{ fontSize: 12, color: "var(--text-muted)" }}>
-        <strong>Revoke &amp; Block</strong> sends a real on-chain <code>revokePledge</code> tx from Agent Beta and proves atomic rollback. <strong>Tampered Merchant</strong> simulates a rogue relayer swapping the payee address and proves nonce tamper rejection.
-      </p>
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 8,
+                fontSize: 13,
+                color: tamper ? "var(--warn)" : "var(--text-muted)",
+                cursor: "pointer",
+                padding: "6px 10px",
+                borderRadius: 8,
+                border: `1px solid ${tamper ? "var(--warn-line)" : "var(--line)"}`,
+                background: tamper ? "var(--warn-bg)" : "transparent",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={tamper}
+                disabled={busy !== null}
+                onChange={(e) => setTamper(e.target.checked)}
+              />
+              Simulate Rogue Relayer (swap merchant → <code>0x0000…dEaD</code>)
+            </label>
+          </div>
+
+          <button type="button" className={settleBtnClass} disabled={!canSettle} onClick={settlePool}>
+            {settleBtnLabel}
+          </button>
+        </div>
+      )}
 
       {busy && (
         <div className="notice" role="status" style={{ background: "var(--surface-info)", borderColor: "var(--line-info)" }}>
           <strong>In Progress</strong>
-          <span className="fine">{BUSY_TEXT[busy]}</span>
+          <span className="fine">{busy}</span>
         </div>
       )}
 
@@ -164,12 +400,7 @@ export function SwarmDemo() {
             >
               {checkingGate ? "Reading receiptOf()…" : "Verify HTTP-402 Resource Gate"}
             </button>
-            <a
-              href={`/api/resource?poolId=${result.poolId}`}
-              target="_blank"
-              rel="noreferrer"
-              style={{ fontSize: 13 }}
-            >
+            <a href={`/api/resource?poolId=${result.poolId}`} target="_blank" rel="noreferrer" style={{ fontSize: 13 }}>
               Open Raw 402 JSON ↗
             </a>
           </div>
@@ -179,7 +410,13 @@ export function SwarmDemo() {
       {result && result.blocked && (
         <div className="notice warn stack" role="status" style={{ gap: 10 }}>
           <div className="row-between">
-            <strong>{result.scenario === "revoke" ? "Blocked: Agent Beta Revoked On-Chain (0 tUSD8 Moved)" : "Blocked: Tampered Merchant Rejected On-Chain"}</strong>
+            <strong>
+              {result.scenario === "revoke"
+                ? "Blocked: Agent Beta Revoked On-Chain (0 tUSD8 Moved)"
+                : result.scenario === "tamper"
+                  ? "Blocked: Tampered Merchant Rejected On-Chain (0 tUSD8 Moved)"
+                  : `Blocked: Incomplete Pool (${result.signedCount}/3 Signed · TargetMismatch)`}
+            </strong>
             {result.revokeTxHash && <a href={txUrl(result.revokeTxHash)} target="_blank" rel="noreferrer">Revoke Tx ↗</a>}
           </div>
           <span style={{ fontSize: 13 }}>{result.revertReason}</span>
@@ -189,18 +426,13 @@ export function SwarmDemo() {
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, paddingTop: 4 }}>
             <button
               type="button"
-              className="btn small"
+              className="btn secondary small"
               disabled={checkingGate}
               onClick={() => verifyGate(result.poolId)}
             >
               {checkingGate ? "Reading receiptOf()…" : "Test HTTP-402 Gate (Expect 402 Reject)"}
             </button>
-            <a
-              href={`/api/resource?poolId=${result.poolId}`}
-              target="_blank"
-              rel="noreferrer"
-              style={{ fontSize: 13 }}
-            >
+            <a href={`/api/resource?poolId=${result.poolId}`} target="_blank" rel="noreferrer" style={{ fontSize: 13 }}>
               Open Raw 402 JSON ↗
             </a>
           </div>
@@ -208,11 +440,7 @@ export function SwarmDemo() {
       )}
 
       {gate && (
-        <div
-          className={`notice ${gate.unlocked ? "good" : "warn"} stack`}
-          role="status"
-          style={{ gap: 6 }}
-        >
+        <div className={`notice ${gate.unlocked ? "good" : "warn"} stack`} role="status" style={{ gap: 6 }}>
           <div className="row-between">
             <strong>
               {gate.unlocked

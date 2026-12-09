@@ -97,6 +97,7 @@ h1 { font-size: clamp(32px, 5vw, 44px); line-height: 1.08; letter-spacing: -0.02
 
 .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; align-items: start; }
 .row { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+.row-between { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; }
 .stack { display: flex; flex-direction: column; gap: 20px; }
 
 /* ---------- surfaces ---------- */
@@ -191,7 +192,7 @@ input.field {
 .step-who { margin-top: 2px; font-size: 13px; color: var(--text-muted); }
 
 .lines { display: flex; flex-direction: column; gap: 12px; }
-.line { display: flex; justify-content: space-between; gap: 12px; }
+.line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .line.muted { color: var(--text-muted); }
 .rule { height: 1px; background: var(--line); }
 .total { font-family: var(--font-display); font-size: 32px; font-weight: 700; font-variant-numeric: tabular-nums; }

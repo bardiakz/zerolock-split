@@ -76,7 +76,7 @@ export default function ActivityPage() {
       <section className="card stack">
         <div className="row-between">
           <h2>Recent Events</h2>
-          <button type="button" className="btn small" onClick={() => feed.refetch()}>Refresh</button>
+          <button type="button" className="btn secondary small" disabled={feed.isFetching} onClick={() => feed.refetch()}>{feed.isFetching ? "Refreshing…" : "↻ Refresh"}</button>
         </div>
         {feed.isLoading && <p className="fine">Scanning blocks from {net.deployBlock?.toString() ?? "deploy"}…</p>}
         {feed.error && <div className="notice bad"><strong>Could not load logs</strong><span>{String(feed.error)}</span></div>}
