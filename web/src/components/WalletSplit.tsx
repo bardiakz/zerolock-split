@@ -94,7 +94,8 @@ export function WalletSplit() {
       });
       const data = (await res.json()) as { hash?: Hash; error?: string };
       if (!res.ok || !data.hash) throw new Error(data.error ?? "Settlement rejected.");
-      await waitForTransactionReceipt(config, { hash: data.hash, chainId: net.chain.id });
+      const receipt = await waitForTransactionReceipt(config, { hash: data.hash, chainId: net.chain.id });
+      if (receipt.status !== "success") throw new Error("Settlement transaction reverted on-chain.");
       setTxHash(data.hash); bal.refetch();
     } catch (e) { setError(explain(e)); } finally { setBusy(null); }
   }
@@ -105,7 +106,8 @@ export function WalletSplit() {
     try {
       const { request } = await simulateContract(config, { account: address, address: zeroLock, abi: zeroLockSplitAbi, functionName: "revokePledge", args: [signed.poolId], chainId: net.chain.id });
       const hash = await writeContract(config, request);
-      await waitForTransactionReceipt(config, { hash, chainId: net.chain.id });
+      const receipt = await waitForTransactionReceipt(config, { hash, chainId: net.chain.id });
+      if (receipt.status !== "success") throw new Error("Revocation transaction reverted on-chain.");
       setRevokeHash(hash);
     } catch (e) { setError(explain(e)); } finally { setBusy(null); }
   }
@@ -134,9 +136,9 @@ export function WalletSplit() {
         )}
       </div>
       {signed && !txHash && <div className="notice good"><strong>Off-chain pledge signed (0 gas spent, 0 tUSD8 locked)</strong><span className="mono" style={{ fontSize: 12 }}>Pool ID: {short(signed.poolId)} · Try clicking Revoke first, then Settle to verify on-chain protection.</span></div>}
-      {revokeHash && <div className="notice warn"><div className="row-between"><strong>Pledge revoked on-chain — settlement will now revert</strong><a href={txUrl(revokeHash)} target="_blank" rel="noreferrer">Explorer ↗</a></div></div>}
+      {revokeHash && <div className="notice warn"><div className="row-between"><strong>Pledge revoked on-chain — settlement will now revert</strong>{net.hasExplorer && <a href={txUrl(revokeHash)} target="_blank" rel="noreferrer">Explorer ↗</a>}</div></div>}
       {error && <div className="notice bad" role="alert"><strong>Rejected</strong><span>{error}</span></div>}
-      {txHash && <div className="notice good" role="status"><div className="row-between"><strong>Settled {amountStr} tUSD8 gaslessly!</strong><a href={txUrl(txHash)} target="_blank" rel="noreferrer">View on Explorer ↗</a></div></div>}
+      {txHash && <div className="notice good" role="status"><div className="row-between"><strong>Settled {amountStr} tUSD8 gaslessly!</strong>{net.hasExplorer && <a href={txUrl(txHash)} target="_blank" rel="noreferrer">View on Explorer ↗</a>}</div></div>}
     </section>
   );
 }

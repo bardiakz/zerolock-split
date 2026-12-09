@@ -13,8 +13,13 @@ export async function GET(req: NextRequest) {
   if (!rawMerchant) {
     return NextResponse.json({ error: "Merchant receipt gate is not configured." }, { status: 503 });
   }
-  const expectedMerchant = getAddress(rawMerchant);
-  const zeroLockAddress = getAddress((process.env.NEXT_PUBLIC_ZEROLOCK_AEVUM ?? ZEROLOCK_AEVUM_ADDRESS).trim());
+  let expectedMerchant: `0x${string}`, zeroLockAddress: `0x${string}`;
+  try {
+    expectedMerchant = getAddress(rawMerchant);
+    zeroLockAddress = getAddress((process.env.NEXT_PUBLIC_ZEROLOCK_AEVUM ?? ZEROLOCK_AEVUM_ADDRESS).trim());
+  } catch {
+    return NextResponse.json({ error: "Merchant receipt gate is misconfigured." }, { status: 503 });
+  }
 
   try {
     const client = createPublicClient({

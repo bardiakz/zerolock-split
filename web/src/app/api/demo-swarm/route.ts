@@ -15,7 +15,9 @@ export const runtime = "nodejs";
 const SHARE = 10_000n; // 0.01 tUSD8 per agent -> 0.03 tUSD8 total
 const AGENT_NAMES = ["Agent Alpha (Data)", "Agent Beta (Compute)", "Agent Gamma (Verify)"] as const;
 
-const DEMO_DAILY_TX_LIMIT = Number(process.env.DEMO_DAILY_TX_LIMIT ?? 40);
+const rawDemoLimit = process.env.DEMO_DAILY_TX_LIMIT?.trim() ?? "";
+const DEMO_DAILY_TX_LIMIT = /^[1-9]\d*$/.test(rawDemoLimit) ? Number(rawDemoLimit) : 40;
+let demoInFlight = false;
 let demoDay = "";
 let demoSentToday = 0;
 function claimDemoSlot(): boolean {
@@ -99,6 +101,8 @@ export async function POST(req: Request) {
   const cfg = loadCfg();
   if (!cfg.relayer || !cfg.agents || !cfg.merchant) return NextResponse.json({ error: "Demo wallets not configured." }, { status: 503 });
   let body: { scenario?: string } = {};
+  if (demoInFlight) return NextResponse.json({ error: "Another demo transaction is settling. Retry in a few seconds." }, { status: 409 });
+  demoInFlight = true;
   let demoSlotClaimed = false;
   try { body = await req.json(); } catch { /* default settle */ }
   const scenario = body.scenario === "revoke" || body.scenario === "tamper" ? body.scenario : "settle";
@@ -130,6 +134,7 @@ export async function POST(req: Request) {
       await client.simulateContract(call);
       const txHash = await relayerWallet.writeContract({ ...call, type: "legacy" });
       const receipt = await client.waitForTransactionReceipt({ hash: txHash });
+      if (receipt.status !== "success") throw new Error("Settlement transaction reverted on-chain.");
       const after = await balances(client, addrs, cfg.merchant);
       return NextResponse.json({ scenario, blocked: false, poolId: id, txHash, blockNumber: receipt.blockNumber.toString(), agentsOnly, targetTotal: formatUnits(pool.targetAmount, TUSD8_DECIMALS), balancesBefore: before, balancesAfter: after });
     }
@@ -143,6 +148,7 @@ export async function POST(req: Request) {
       await client.simulateContract(rCall);
       const revokeTxHash = await w2.writeContract({ ...rCall, type: "legacy" });
       const rRec = await client.waitForTransactionReceipt({ hash: revokeTxHash });
+      if (rRec.status !== "success") throw new Error("Revocation transaction reverted on-chain.");
       let revertReason = "Reverted (PledgeIsRevoked)";
       try { await client.simulateContract({ account: cfg.relayer, address: cfg.contract, abi: zeroLockSplitAbi, functionName: "settlePool", args: [pool, pledges] }); } catch (e) { const msg = explain(e); revertReason = msg.includes("settlePool") ? "Reverted with custom error PledgeIsRevoked(poolId, Agent Beta) — atomic rollback guaranteed (0 tUSD8 moved)." : msg; }
       const after = await balances(client, addrs, cfg.merchant);
@@ -156,5 +162,7 @@ export async function POST(req: Request) {
   } catch (e) {
     if (demoSlotClaimed) demoSentToday = Math.max(0, demoSentToday - 1);
     return NextResponse.json({ error: explain(e) }, { status: 400 });
+  } finally {
+    demoInFlight = false;
   }
 }
