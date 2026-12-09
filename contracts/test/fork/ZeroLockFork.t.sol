@@ -86,8 +86,7 @@ contract ZeroLockForkTest is Test {
             targetAmount: 3e6,
             deadline: uint64(block.timestamp + 1 hours),
             salt: keccak256("aevum-fork-pool-1"),
-            agentsOnly: false
-        });
+            agentsOnly: false, feeBps: 0 });
         bytes32 id = split.poolId(pool);
         uint256 validBefore = uint256(pool.deadline) + 1;
 

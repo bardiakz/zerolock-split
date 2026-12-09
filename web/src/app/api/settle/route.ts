@@ -119,6 +119,11 @@ export async function POST(req: Request) {
     deadline: BigInt(rawPool.deadline),
     salt: rawPool.salt as Hex,
     agentsOnly: rawPool.agentsOnly,
+    feeBps: (() => {
+      const f = rawPool.feeBps ?? 0;
+      if (typeof f !== "number" || !Number.isInteger(f) || f < 0 || f > 500) throw new Error("Invalid feeBps");
+      return f;
+    })(),
   };
 
   const pledges = [];

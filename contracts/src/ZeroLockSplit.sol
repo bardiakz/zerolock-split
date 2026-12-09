@@ -3,8 +3,8 @@ pragma solidity ^0.8.24;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
-/// @notice EIP-3009 signed transfer interface implemented by tUSD8 on Aevum.
 interface IERC3009 {
     function receiveWithAuthorization(
         address from,
@@ -19,12 +19,11 @@ interface IERC3009 {
     ) external;
 }
 
-/// @title ZeroLockSplit
-/// @notice Zero-custody atomic N-to-1 tUSD8 group payment and AI agent swarm pooling protocol.
-///         Participants sign off-chain EIP-3009 authorizations without locking funds or paying gas.
-///         Once commitments match `targetAmount`, a relayer settles every share in one atomic tx.
-contract ZeroLockSplit {
+contract ZeroLockSplit is ReentrancyGuard {
     using SafeERC20 for IERC20;
+
+    uint16 public constant MAX_FEE_BPS = 500; // 5.00% hard cap
+    uint256 public constant MAX_PLEDGES = 25;
 
     struct Pool {
         address merchant;
@@ -32,6 +31,7 @@ contract ZeroLockSplit {
         uint64 deadline;
         bytes32 salt;
         bool agentsOnly;
+        uint16 feeBps;
     }
 
     struct Pledge {
@@ -44,129 +44,60 @@ contract ZeroLockSplit {
         bytes32 s;
     }
 
-    struct Settlement {
+    // Packed into 3 storage slots (20+8+2 = 30B, 20B, 16+16 = 32B)
+    struct SettlementReceipt {
         address merchant;
-        uint256 totalAmount;
-        uint256 settledAt;
-        uint256 participantCount;
-        bool settled;
+        uint64 settledAt;
+        uint16 participantCount;
+        address relayer;
+        uint128 merchantAmount;
+        uint128 relayerFee;
     }
 
     IERC20 public immutable token;
-    uint256 public constant MAX_PLEDGES = 20;
-
     uint256 public nextAgentId = 1;
-    uint256 private _locked = 1;
 
-    mapping(bytes32 poolId => Settlement) private _settlements;
-    mapping(bytes32 poolId => mapping(address payer => bool)) private _revoked;
-    mapping(address wallet => uint256 agentId) public agentIdOf;
-    mapping(uint256 agentId => string metadataURI) public agentURI;
+    mapping(bytes32 => SettlementReceipt) public receiptOf;
+    mapping(bytes32 => mapping(address => bool)) public isRevoked;
+    mapping(address => uint256) public agentIdOf;
+    mapping(uint256 => string) public agentMetadataURI;
 
-    event AgentRegistered(uint256 indexed agentId, address indexed wallet, string metadataURI);
-    event PledgeRevoked(bytes32 indexed poolId, address indexed payer);
-    event PledgePulled(bytes32 indexed poolId, address indexed payer, uint256 amount);
     event PoolSettled(
         bytes32 indexed poolId,
         address indexed merchant,
-        uint256 totalAmount,
+        address indexed relayer,
+        uint256 merchantAmount,
+        uint256 relayerFee,
         uint256 participantCount
     );
+    event PledgePulled(bytes32 indexed poolId, address indexed payer, uint256 amount);
+    event PledgeRevoked(bytes32 indexed poolId, address indexed payer);
+    event AgentRegistered(uint256 indexed agentId, address indexed wallet, string metadataURI);
+    event AgentDeactivated(uint256 indexed agentId, address indexed wallet);
 
     error ZeroAddress();
+    error InvalidMerchant();
     error ZeroAmount();
-    error ReentrantCall();
-    error InvalidPledgeCount(uint256 count);
-    error PoolAlreadySettled(bytes32 poolId);
+    error AmountOverflow();
+    error FeeTooHigh(uint16 feeBps, uint16 maxFeeBps);
     error PoolExpired(bytes32 poolId, uint64 deadline);
+    error PoolAlreadySettled(bytes32 poolId);
+    error EmptyPledges();
+    error TooManyPledges(uint256 count, uint256 maxPledges);
+    error TargetMismatch(uint256 target, uint256 actual);
     error PledgeIsRevoked(bytes32 poolId, address payer);
     error UnregisteredAgent(address payer);
-    error TargetMismatch(uint256 expected, uint256 actual);
-
-    modifier nonReentrant() {
-        if (_locked != 1) revert ReentrantCall();
-        _locked = 2;
-        _;
-        _locked = 1;
-    }
+    error AgentAlreadyRegistered(address wallet, uint256 agentId);
 
     constructor(IERC20 token_) {
         if (address(token_) == address(0)) revert ZeroAddress();
         token = token_;
     }
 
-    /// @notice Register or update caller's on-chain AI agent identity metadata URI.
-    function registerAgent(string calldata metadataURI) external returns (uint256 agentId) {
-        agentId = agentIdOf[msg.sender];
-        if (agentId == 0) {
-            agentId = nextAgentId++;
-            agentIdOf[msg.sender] = agentId;
-        }
-        agentURI[agentId] = metadataURI;
-        emit AgentRegistered(agentId, msg.sender, metadataURI);
+    function isSettled(bytes32 id) public view returns (bool) {
+        return receiptOf[id].merchant != address(0);
     }
 
-    /// @notice Permanently revoke caller's off-chain pledge for `id` before settlement.
-    function revokePledge(bytes32 id) external {
-        if (_settlements[id].settled) revert PoolAlreadySettled(id);
-        _revoked[id][msg.sender] = true;
-        emit PledgeRevoked(id, msg.sender);
-    }
-
-    /// @notice Atomically pull all signed EIP-3009 pledges and settle `pool.targetAmount` to `pool.merchant`.
-    function settlePool(Pool calldata pool, Pledge[] calldata pledges) external nonReentrant {
-        if (pool.merchant == address(0)) revert ZeroAddress();
-        if (pool.targetAmount == 0) revert ZeroAmount();
-        uint256 count = pledges.length;
-        if (count == 0 || count > MAX_PLEDGES) revert InvalidPledgeCount(count);
-
-        bytes32 id = poolId(pool);
-        if (_settlements[id].settled) revert PoolAlreadySettled(id);
-        // forge-lint: disable-next-line(block-timestamp)
-        if (block.timestamp > pool.deadline) revert PoolExpired(id, pool.deadline);
-
-        uint256 total = 0;
-        for (uint256 i = 0; i < count; ++i) {
-            Pledge calldata p = pledges[i];
-            if (p.payer == address(0)) revert ZeroAddress();
-            if (p.amount == 0) revert ZeroAmount();
-            if (_revoked[id][p.payer]) revert PledgeIsRevoked(id, p.payer);
-            if (pool.agentsOnly && agentIdOf[p.payer] == 0) revert UnregisteredAgent(p.payer);
-            total += p.amount;
-        }
-        if (total != pool.targetAmount) revert TargetMismatch(pool.targetAmount, total);
-
-        // Effects before external interactions
-        _settlements[id] = Settlement({
-            merchant: pool.merchant,
-            totalAmount: total,
-            settledAt: block.timestamp,
-            participantCount: count,
-            settled: true
-        });
-        emit PoolSettled(id, pool.merchant, total, count);
-
-        // Interactions: pull each participant's share via EIP-3009, then pay merchant
-        for (uint256 i = 0; i < count; ++i) {
-            Pledge calldata p = pledges[i];
-            IERC3009(address(token)).receiveWithAuthorization(
-                p.payer,
-                address(this),
-                p.amount,
-                p.validAfter,
-                p.validBefore,
-                authorizationNonce(id, p.payer),
-                p.v,
-                p.r,
-                p.s
-            );
-            emit PledgePulled(id, p.payer, p.amount);
-        }
-
-        token.safeTransfer(pool.merchant, total);
-    }
-
-    /// @notice Deterministic pool ID committing to every pool parameter and chain ID.
     function poolId(Pool calldata pool) public view returns (bytes32) {
         return keccak256(
             abi.encode(
@@ -176,25 +107,101 @@ contract ZeroLockSplit {
                 pool.targetAmount,
                 pool.deadline,
                 pool.salt,
-                pool.agentsOnly
+                pool.agentsOnly,
+                pool.feeBps
             )
         );
     }
 
-    /// @notice Deterministic EIP-3009 nonce binding a payer's signature to one pool and this contract.
     function authorizationNonce(bytes32 id, address payer) public view returns (bytes32) {
         return keccak256(abi.encode(address(this), id, payer));
     }
 
-    function settlementOf(bytes32 id) external view returns (Settlement memory) {
-        return _settlements[id];
+    function isPledgeRevoked(bytes32 id, address payer) external view returns (bool) {
+        return isRevoked[id][payer];
     }
 
-    function isSettled(bytes32 id) external view returns (bool) {
-        return _settlements[id].settled;
+    function registerAgent(string calldata metadataURI) external returns (uint256 id) {
+        if (agentIdOf[msg.sender] != 0) revert AgentAlreadyRegistered(msg.sender, agentIdOf[msg.sender]);
+        id = nextAgentId++;
+        agentIdOf[msg.sender] = id;
+        agentMetadataURI[id] = metadataURI;
+        emit AgentRegistered(id, msg.sender, metadataURI);
     }
 
-    function isRevoked(bytes32 id, address payer) external view returns (bool) {
-        return _revoked[id][payer];
+    function deactivateAgent() external {
+        uint256 id = agentIdOf[msg.sender];
+        if (id == 0) revert UnregisteredAgent(msg.sender);
+        delete agentIdOf[msg.sender];
+        emit AgentDeactivated(id, msg.sender);
+    }
+
+    function revokePledge(bytes32 id) external {
+        if (isSettled(id)) revert PoolAlreadySettled(id);
+        isRevoked[id][msg.sender] = true;
+        emit PledgeRevoked(id, msg.sender);
+    }
+
+    function settlePool(Pool calldata pool, Pledge[] calldata pledges) external nonReentrant {
+        if (pool.merchant == address(0)) revert ZeroAddress();
+        if (pool.merchant == address(this) || pool.merchant == address(token)) revert InvalidMerchant();
+        if (pool.targetAmount == 0) revert ZeroAmount();
+        if (pool.targetAmount > type(uint128).max) revert AmountOverflow();
+        if (pool.feeBps > MAX_FEE_BPS) revert FeeTooHigh(pool.feeBps, MAX_FEE_BPS);
+        uint256 len = pledges.length;
+        if (len == 0) revert EmptyPledges();
+        if (len > MAX_PLEDGES) revert TooManyPledges(len, MAX_PLEDGES);
+
+        bytes32 id = poolId(pool);
+        if (block.timestamp >= pool.deadline) revert PoolExpired(id, pool.deadline);
+        if (isSettled(id)) revert PoolAlreadySettled(id);
+
+        uint256 total;
+        for (uint256 i = 0; i < len;) {
+            Pledge calldata p = pledges[i];
+            if (p.payer == address(0)) revert ZeroAddress();
+            if (p.amount == 0) revert ZeroAmount();
+            if (isRevoked[id][p.payer]) revert PledgeIsRevoked(id, p.payer);
+            if (pool.agentsOnly && agentIdOf[p.payer] == 0) revert UnregisteredAgent(p.payer);
+            total += p.amount;
+            unchecked { ++i; }
+        }
+        if (total != pool.targetAmount) revert TargetMismatch(pool.targetAmount, total);
+
+        uint256 relayerFee = (pool.targetAmount * pool.feeBps) / 10_000;
+        uint256 merchantAmount = pool.targetAmount - relayerFee;
+
+        receiptOf[id] = SettlementReceipt({
+            merchant: pool.merchant,
+            settledAt: uint64(block.timestamp),
+            participantCount: uint16(len),
+            relayer: msg.sender,
+            merchantAmount: uint128(merchantAmount),
+            relayerFee: uint128(relayerFee)
+        });
+
+        for (uint256 i = 0; i < len;) {
+            Pledge calldata p = pledges[i];
+            bytes32 nonce = authorizationNonce(id, p.payer);
+            IERC3009(address(token)).receiveWithAuthorization(
+                p.payer,
+                address(this),
+                p.amount,
+                p.validAfter,
+                p.validBefore,
+                nonce,
+                p.v,
+                p.r,
+                p.s
+            );
+            emit PledgePulled(id, p.payer, p.amount);
+            unchecked { ++i; }
+        }
+
+        token.safeTransfer(pool.merchant, merchantAmount);
+        if (relayerFee > 0) {
+            token.safeTransfer(msg.sender, relayerFee);
+        }
+        emit PoolSettled(id, pool.merchant, msg.sender, merchantAmount, relayerFee, len);
     }
 }

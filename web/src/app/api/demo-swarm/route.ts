@@ -101,7 +101,7 @@ export async function POST(req: Request) {
     ]);
     const agentsOnly = ids.every((id) => id > 0n);
     const { validAfter, validBefore } = authorizationWindow(600);
-    const pool = { merchant: cfg.merchant, targetAmount: SHARE * 3n, deadline: validBefore - 60n, salt: `0x${randomBytes(32).toString("hex")}` as Hex, agentsOnly };
+    const pool = { merchant: cfg.merchant, targetAmount: SHARE * 3n, deadline: validBefore - 60n, salt: `0x${randomBytes(32).toString("hex")}` as Hex, agentsOnly, feeBps: 0 };
     const id = await client.readContract({ address: cfg.contract, abi: zeroLockSplitAbi, functionName: "poolId", args: [pool] });
 
     const pledges = await Promise.all(cfg.agents.map(async (agent) => {

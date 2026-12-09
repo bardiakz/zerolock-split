@@ -46,7 +46,8 @@ contract ZeroLockSplitTest is Test {
             targetAmount: 30e6,
             deadline: uint64(block.timestamp + 1 hours),
             salt: keccak256("dataset-purchase-001"),
-            agentsOnly: agentsOnly
+            agentsOnly: agentsOnly,
+            feeBps: 0
         });
     }
 

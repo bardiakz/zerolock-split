@@ -8,7 +8,7 @@ import { useNetwork } from "@/lib/network";
 import { short } from "@/lib/order";
 
 const POOL_SETTLED = parseAbiItem(
-  "event PoolSettled(bytes32 indexed poolId, address indexed merchant, uint256 totalAmount, uint256 participantCount)",
+  "event PoolSettled(bytes32 indexed poolId, address indexed merchant, address indexed relayer, uint256 merchantAmount, uint256 relayerFee, uint256 participantCount)",
 );
 const PLEDGE_REVOKED = parseAbiItem(
   "event PledgeRevoked(bytes32 indexed poolId, address indexed payer)",
@@ -35,7 +35,7 @@ export default function ActivityPage() {
           block: l.blockNumber ?? 0n,
           tx: l.transactionHash,
           poolId: l.args.poolId ?? "0x",
-          detail: `${formatUnits(l.args.totalAmount ?? 0n, TUSD8_DECIMALS)} tUSD8 · ${l.args.participantCount?.toString() ?? "0"} participants → ${short(l.args.merchant ?? "")}`,
+          detail: `${formatUnits((l.args.merchantAmount ?? 0n) + (l.args.relayerFee ?? 0n), TUSD8_DECIMALS)} tUSD8 · ${l.args.participantCount?.toString() ?? "0"} participants → ${short(l.args.merchant ?? "")}`,
         })),
         ...revoked.map((l) => ({
           kind: "Revoked" as const,

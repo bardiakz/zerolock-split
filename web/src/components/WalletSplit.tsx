@@ -28,7 +28,7 @@ export function WalletSplit() {
   const [merchant, setMerchant] = useState("");
   const [amountStr, setAmountStr] = useState("0.02");
   const [salt, setSalt] = useState<Hex | null>(null);
-  const [signed, setSigned] = useState<{ pool: { merchant: Address; targetAmount: string; deadline: string; salt: Hex; agentsOnly: boolean }; poolId: Hex; validAfter: string; validBefore: string; signature: Hex } | null>(null);
+  const [signed, setSigned] = useState<{ pool: { merchant: Address; targetAmount: string; deadline: string; salt: Hex; agentsOnly: boolean; feeBps: number }; poolId: Hex; validAfter: string; validBefore: string; signature: Hex } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [txHash, setTxHash] = useState<Hash | null>(null);
@@ -62,7 +62,7 @@ export function WalletSplit() {
         }
       }
       const { validAfter, validBefore } = authorizationWindow(600);
-      const pool = { merchant: merchant as Address, targetAmount, deadline: validBefore - 60n, salt, agentsOnly: false };
+      const pool = { merchant: merchant as Address, targetAmount, deadline: validBefore - 60n, salt, agentsOnly: false, feeBps: 0 };
       const id = await readContract(config, { address: zeroLock, abi: zeroLockSplitAbi, functionName: "poolId", args: [pool], chainId: net.chain.id });
       const nonce = await readContract(config, { address: zeroLock, abi: zeroLockSplitAbi, functionName: "authorizationNonce", args: [id, address], chainId: net.chain.id });
       const signature = await signTypedDataAsync({
@@ -70,7 +70,7 @@ export function WalletSplit() {
         ...checkoutTypedData(net.chain.id, TUSD8_ADDRESS, { from: address, to: zeroLock, value: targetAmount, validAfter, validBefore, nonce }),
       });
       setSigned({
-        pool: { merchant: pool.merchant, targetAmount: targetAmount.toString(), deadline: pool.deadline.toString(), salt, agentsOnly: false },
+        pool: { merchant: pool.merchant, targetAmount: targetAmount.toString(), deadline: pool.deadline.toString(), salt, agentsOnly: false, feeBps: 0 },
         poolId: id, validAfter: validAfter.toString(), validBefore: validBefore.toString(), signature,
       });
     } catch (e) { setError(explain(e)); } finally { setBusy(null); }
