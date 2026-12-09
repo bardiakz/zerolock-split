@@ -37,8 +37,14 @@ export function WalletSplit() {
   useEffect(() => { setSalt(newOrderId()); }, []);
   useEffect(() => { if (address && !merchant) setMerchant(address); }, [address, merchant]);
 
+  const tokenRead = useReadContract({
+    address: zeroLock, abi: zeroLockSplitAbi, functionName: "token",
+    chainId: net.chain.id, query: { enabled: Boolean(zeroLock) },
+  });
+  const tokenAddress = tokenRead.data ?? TUSD8_ADDRESS;
+
   const bal = useReadContract({
-    address: TUSD8_ADDRESS, abi: erc20Abi, functionName: "balanceOf",
+    address: tokenAddress, abi: erc20Abi, functionName: "balanceOf",
     args: address ? [address] : undefined, chainId: net.chain.id,
     query: { enabled: onChain && Boolean(address) },
   });
@@ -52,7 +58,9 @@ export function WalletSplit() {
     if (!isAddress(merchant)) { setError("Enter a valid 0x merchant address."); return; }
     setBusy("sign"); setError(null); setTxHash(null); setRevokeHash(null);
     try {
-      const targetAmount = parseUnits(amountStr, TUSD8_DECIMALS);
+      const trimmed = amountStr.trim();
+      if (!/^\d+(\.\d{1,6})?$/.test(trimmed)) throw new Error("Enter a valid positive tUSD8 amount (up to 6 decimals).");
+      const targetAmount = parseUnits(trimmed, TUSD8_DECIMALS);
       if (targetAmount <= 0n) throw new Error("Amount must be greater than 0.");
       const provider = (await connector?.getProvider()) as { request?: (a: { method: string }) => Promise<unknown> } | undefined;
       if (provider?.request) {
@@ -67,7 +75,7 @@ export function WalletSplit() {
       const nonce = await readContract(config, { address: zeroLock, abi: zeroLockSplitAbi, functionName: "authorizationNonce", args: [id, address], chainId: net.chain.id });
       const signature = await signTypedDataAsync({
         connector,
-        ...checkoutTypedData(net.chain.id, TUSD8_ADDRESS, { from: address, to: zeroLock, value: targetAmount, validAfter, validBefore, nonce }),
+        ...checkoutTypedData(net.chain.id, tokenAddress, { from: address, to: zeroLock, value: targetAmount, validAfter, validBefore, nonce }),
       });
       setSigned({
         pool: { merchant: pool.merchant, targetAmount: targetAmount.toString(), deadline: pool.deadline.toString(), salt, agentsOnly: false, feeBps: 0 },

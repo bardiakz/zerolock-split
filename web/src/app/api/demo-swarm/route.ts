@@ -15,9 +15,20 @@ export const runtime = "nodejs";
 const SHARE = 10_000n; // 0.01 tUSD8 per agent -> 0.03 tUSD8 total
 const AGENT_NAMES = ["Agent Alpha (Data)", "Agent Beta (Compute)", "Agent Gamma (Verify)"] as const;
 
+const DEMO_DAILY_TX_LIMIT = Number(process.env.DEMO_DAILY_TX_LIMIT ?? 40);
+let demoDay = "";
+let demoSentToday = 0;
+function claimDemoSlot(): boolean {
+  const today = new Date().toISOString().slice(0, 10);
+  if (today !== demoDay) { demoDay = today; demoSentToday = 0; }
+  if (demoSentToday >= DEMO_DAILY_TX_LIMIT) return false;
+  demoSentToday++;
+  return true;
+}
 const hits = new Map<string, number[]>();
 function limited(bucket: string, max: number): boolean {
   const now = Date.now();
+  if (hits.size > 2_000) { for (const [k, ts] of hits) if (ts.every((t) => now - t >= 60_000)) hits.delete(k); }
   const recent = (hits.get(bucket) ?? []).filter((t) => now - t < 60_000);
   recent.push(now);
   hits.set(bucket, recent);
@@ -112,6 +123,7 @@ export async function POST(req: Request) {
     }));
 
     if (scenario === "settle") {
+      if (!claimDemoSlot()) return NextResponse.json({ error: "Demo daily transaction limit reached." }, { status: 429 });
       const call = { account: cfg.relayer, address: cfg.contract, abi: zeroLockSplitAbi, functionName: "settlePool", args: [pool, pledges] } as const;
       await client.simulateContract(call);
       const txHash = await relayerWallet.writeContract({ ...call, type: "legacy" });
@@ -121,6 +133,7 @@ export async function POST(req: Request) {
     }
 
     if (scenario === "revoke") {
+      if (!claimDemoSlot()) return NextResponse.json({ error: "Demo daily transaction limit reached." }, { status: 429 });
       const a2 = cfg.agents[1];
       const w2 = createWalletClient({ account: a2, chain: aevumTestnet, transport });
       const rCall = { account: a2, address: cfg.contract, abi: zeroLockSplitAbi, functionName: "revokePledge", args: [id] } as const;

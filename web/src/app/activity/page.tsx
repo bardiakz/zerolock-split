@@ -33,6 +33,7 @@ export default function ActivityPage() {
         ...settled.map((l) => ({
           kind: "Settled" as const,
           block: l.blockNumber ?? 0n,
+          logIndex: l.logIndex ?? 0,
           tx: l.transactionHash,
           poolId: l.args.poolId ?? "0x",
           detail: `${formatUnits((l.args.merchantAmount ?? 0n) + (l.args.relayerFee ?? 0n), TUSD8_DECIMALS)} tUSD8 · ${l.args.participantCount?.toString() ?? "0"} participants → ${short(l.args.merchant ?? "")}`,
@@ -40,12 +41,13 @@ export default function ActivityPage() {
         ...revoked.map((l) => ({
           kind: "Revoked" as const,
           block: l.blockNumber ?? 0n,
+          logIndex: l.logIndex ?? 0,
           tx: l.transactionHash,
           poolId: l.args.poolId ?? "0x",
           detail: `Pledge revoked by ${short(l.args.payer ?? "")}`,
         })),
       ];
-      return items.sort((a, b) => Number(b.block - a.block));
+      return items.sort((a, b) => (b.block !== a.block ? (b.block > a.block ? 1 : -1) : b.logIndex - a.logIndex));
     },
   });
 
@@ -81,9 +83,14 @@ export default function ActivityPage() {
                     pool {short(item.poolId)} · block {item.block.toString()}
                   </span>
                 </span>
-                {net.hasExplorer && item.tx && (
-                  <a href={txUrl(item.tx)} target="_blank" rel="noreferrer">Explorer ↗</a>
-                )}
+                <span style={{ display: "flex", gap: 12 }}>
+                  {item.kind === "Settled" && (
+                    <a href={`/api/resource?poolId=${item.poolId}`} target="_blank" rel="noreferrer">402 Receipt ↗</a>
+                  )}
+                  {net.hasExplorer && item.tx && (
+                    <a href={txUrl(item.tx)} target="_blank" rel="noreferrer">Explorer ↗</a>
+                  )}
+                </span>
               </div>
             ))}
           </div>
