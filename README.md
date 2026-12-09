@@ -5,6 +5,7 @@
 Most crowdfunding and split-pay contracts make everyone deposit funds upfront, pay gas just to join, and claim manual refunds if the goal misses. ZeroLock Split flips that: participants sign off-chain EIP-3009 pledges while keeping 100% of their `tUSD8` in their own wallets. When the target is met, a single relayer transaction pulls every share and pays the merchant atomically. If the target isn't met—or anyone revokes—nothing moves and zero refunds are needed.
 
 - **Live App:** https://zerolock-split.onrender.com/
+- **Demo Video:** https://youtu.be/Utf1tJRAhZU
 - **Verified v2 Contract:** [`0xfcC7B2d75489E6108a25FCBc633B0CDd23c66914`](https://explorer-test.qday.info/address/0xfcC7B2d75489E6108a25FCBc633B0CDd23c66914) (Deploy block `5293759`, Shanghai EVM)
 - **Live HTTP-402 Proof (Verified On-Chain Receipts):**
   - `200 OK` (3 agents, `0.03 tUSD8` settled): [`/api/resource?poolId=0x779d…a215`](https://zerolock-split.onrender.com/api/resource?poolId=0x779d32db1b135d823db2c0c797ac1bacfccaa4cbb4b5375f841a2923a51da215)
