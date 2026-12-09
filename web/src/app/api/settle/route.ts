@@ -11,8 +11,10 @@ import { explain } from "@/lib/errors";
 export const runtime = "nodejs";
 const PER_IP_PER_MINUTE = 10;
 const PER_PAYER_PER_MINUTE = 6;
+const IN_FLIGHT_MS = 120_000;
 const DAILY_TX_LIMIT = Number(process.env.RELAYER_DAILY_TX_LIMIT ?? 300);
-const MIN_TARGET_AMOUNT = BigInt(process.env.RELAYER_MIN_TARGET ?? "1000");
+const rawMinTarget = process.env.RELAYER_MIN_TARGET?.trim() ?? "";
+const MIN_TARGET_AMOUNT = /^\d+$/.test(rawMinTarget) ? BigInt(rawMinTarget) : 1000n;
 const LOCAL_CHAINS = new Set<number>([localAnvil.id, aevumFork.id]);
 
 let cachedRelayer: PrivateKeyAccount | null | undefined;
@@ -31,7 +33,7 @@ function usable(account: PrivateKeyAccount | undefined, net: Network): PrivateKe
 }
 
 const hits = new Map<string, number[]>();
-const inFlight = new Set<string>();
+const inFlight = new Map<string, number>();
 function limited(bucket: string, max: number): boolean {
   const now = Date.now();
   if (hits.size > 2_000) {
@@ -117,7 +119,6 @@ export async function POST(req: Request) {
     if (!(typeof p.payer === "string" && isAddress(p.payer)) || !isUint(p.amount) || !isUint(p.validAfter) || !isUint(p.validBefore) || !(typeof p.signature === "string" && isHex(p.signature))) {
       return fail("Malformed pledge entry.");
     }
-    if (limited(`payer:${p.payer.toLowerCase()}`, PER_PAYER_PER_MINUTE)) return fail("Payer rate limit exceeded.", 429);
     let v: bigint | undefined, r: Hex, s: Hex, yParity: number | undefined;
     try { ({ v, r, s, yParity } = parseSignature(p.signature as Hex)); } catch { return fail(`Invalid signature for payer ${p.payer}.`); }
     pledges.push({ payer: p.payer as Address, amount: BigInt(p.amount), validAfter: BigInt(p.validAfter), validBefore: BigInt(p.validBefore), v: v !== undefined ? Number(v) : 27 + (yParity ?? 0), r, s });
@@ -131,22 +132,33 @@ export async function POST(req: Request) {
   let slotReserved = false;
   try {
     const id = await client.readContract({ address: net.zeroLock, abi: zeroLockSplitAbi, functionName: "poolId", args: [pool] });
+    const now = Date.now();
+    for (const [k, ts] of inFlight) if (now - ts >= IN_FLIGHT_MS) inFlight.delete(k);
     if (inFlight.has(id)) return fail("Settlement already in flight for this pool.", 409);
-    inFlight.add(id);
+    inFlight.set(id, now);
     lockedId = id;
 
     const call = { account, address: net.zeroLock, abi: zeroLockSplitAbi, functionName: "settlePool", args: [pool, pledges] } as const;
     await client.simulateContract(call);
-    if (!reserveDailySlot()) return fail("Relayer reached its daily transaction cap.", 503);
+
+    for (const p of pledges) {
+      if (limited(`payer:${p.payer.toLowerCase()}`, PER_PAYER_PER_MINUTE)) {
+        inFlight.delete(id);
+        return fail("Payer rate limit exceeded.", 429);
+      }
+    }
+    if (!reserveDailySlot()) {
+      inFlight.delete(id);
+      return fail("Relayer reached its daily transaction cap.", 503);
+    }
     slotReserved = true;
 
     const hash = await wallet.writeContract({ ...call, type: "legacy" });
     return NextResponse.json({ hash, poolId: id });
   } catch (e) {
+    if (lockedId) inFlight.delete(lockedId);
     if (slotReserved) sentToday = Math.max(0, sentToday - 1);
     if (e instanceof BaseError && /insufficient funds/i.test(e.message)) return fail("The relayer is out of tQDAY gas.", 503);
     return fail(explain(e));
-  } finally {
-    if (lockedId) inFlight.delete(lockedId);
   }
 }

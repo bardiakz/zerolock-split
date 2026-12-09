@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  authorizationWindow, checkoutTypedData, erc20Abi, TUSD8_ADDRESS,
+  authorizationWindow, checkoutTypedData, erc20Abi,
   TUSD8_DECIMALS, txUrl, zeroLockSplitAbi,
 } from "@aevum-kit/aevum";
 import { useEffect, useState } from "react";
@@ -41,12 +41,12 @@ export function WalletSplit() {
     address: zeroLock, abi: zeroLockSplitAbi, functionName: "token",
     chainId: net.chain.id, query: { enabled: Boolean(zeroLock) },
   });
-  const tokenAddress = tokenRead.data ?? TUSD8_ADDRESS;
+  const tokenAddress = tokenRead.data;
 
   const bal = useReadContract({
     address: tokenAddress, abi: erc20Abi, functionName: "balanceOf",
     args: address ? [address] : undefined, chainId: net.chain.id,
-    query: { enabled: onChain && Boolean(address) },
+    query: { enabled: onChain && Boolean(address && tokenAddress) },
   });
 
   function resetPool() {
@@ -54,7 +54,7 @@ export function WalletSplit() {
   }
 
   async function onSign() {
-    if (!address || !zeroLock || !salt) return;
+    if (!address || !zeroLock || !salt || !tokenAddress) return;
     if (!isAddress(merchant)) { setError("Enter a valid 0x merchant address."); return; }
     setBusy("sign"); setError(null); setTxHash(null); setRevokeHash(null);
     try {
@@ -122,7 +122,7 @@ export function WalletSplit() {
       </div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
         {!signed ? (
-          <button type="button" className="btn big" disabled={!onChain || !zeroLock || busy !== null} onClick={onSign}>
+          <button type="button" className="btn big" disabled={!onChain || !zeroLock || !tokenAddress || busy !== null} onClick={onSign}>
             {busy === "sign" ? "Check Wallet…" : `1. Sign Gasless Pledge (${amountStr} tUSD8)`}
           </button>
         ) : (

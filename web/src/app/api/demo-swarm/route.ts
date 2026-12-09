@@ -99,6 +99,7 @@ export async function POST(req: Request) {
   const cfg = loadCfg();
   if (!cfg.relayer || !cfg.agents || !cfg.merchant) return NextResponse.json({ error: "Demo wallets not configured." }, { status: 503 });
   let body: { scenario?: string } = {};
+  let demoSlotClaimed = false;
   try { body = await req.json(); } catch { /* default settle */ }
   const scenario = body.scenario === "revoke" || body.scenario === "tamper" ? body.scenario : "settle";
   const { transport, client } = getClient();
@@ -124,6 +125,7 @@ export async function POST(req: Request) {
 
     if (scenario === "settle") {
       if (!claimDemoSlot()) return NextResponse.json({ error: "Demo daily transaction limit reached." }, { status: 429 });
+      demoSlotClaimed = true;
       const call = { account: cfg.relayer, address: cfg.contract, abi: zeroLockSplitAbi, functionName: "settlePool", args: [pool, pledges] } as const;
       await client.simulateContract(call);
       const txHash = await relayerWallet.writeContract({ ...call, type: "legacy" });
@@ -134,6 +136,7 @@ export async function POST(req: Request) {
 
     if (scenario === "revoke") {
       if (!claimDemoSlot()) return NextResponse.json({ error: "Demo daily transaction limit reached." }, { status: 429 });
+      demoSlotClaimed = true;
       const a2 = cfg.agents[1];
       const w2 = createWalletClient({ account: a2, chain: aevumTestnet, transport });
       const rCall = { account: a2, address: cfg.contract, abi: zeroLockSplitAbi, functionName: "revokePledge", args: [id] } as const;
@@ -151,6 +154,7 @@ export async function POST(req: Request) {
     try { await client.simulateContract({ account: cfg.relayer, address: cfg.contract, abi: zeroLockSplitAbi, functionName: "settlePool", args: [{ ...pool, merchant: attacker }, pledges] }); } catch (e) { revertReason = explain(e); }
     return NextResponse.json({ scenario, blocked: true, poolId: id, attemptedMerchant: attacker, revertReason, balancesBefore: before, balancesAfter: before });
   } catch (e) {
+    if (demoSlotClaimed) demoSentToday = Math.max(0, demoSentToday - 1);
     return NextResponse.json({ error: explain(e) }, { status: 400 });
   }
 }

@@ -29,13 +29,21 @@ export async function GET(req: NextRequest) {
         args: [poolId as `0x${string}`],
       });
 
-    if (
-      merchant === "0x0000000000000000000000000000000000000000" ||
-      merchantAmount < MIN_REQUIRED_AMOUNT ||
-      getAddress(merchant) !== expectedMerchant
-    ) {
+    if (merchant === "0x0000000000000000000000000000000000000000") {
       return NextResponse.json(
-        { status: 402, error: "Payment Required", poolId, expectedMerchant, contract: zeroLockAddress },
+        { status: 402, error: "Payment Required", reason: "Pool is not settled on-chain yet.", poolId, expectedMerchant, contract: zeroLockAddress },
+        { status: 402 }
+      );
+    }
+    if (getAddress(merchant) !== expectedMerchant) {
+      return NextResponse.json(
+        { status: 402, error: "Payment Required", reason: "Pool paid a different merchant address.", poolId, actualMerchant: merchant, expectedMerchant, contract: zeroLockAddress },
+        { status: 402 }
+      );
+    }
+    if (merchantAmount < MIN_REQUIRED_AMOUNT) {
+      return NextResponse.json(
+        { status: 402, error: "Payment Required", reason: "Settled amount is below 0.03 tUSD8 (30000).", poolId, merchantAmount: merchantAmount.toString(), minRequiredAmount: MIN_REQUIRED_AMOUNT.toString(), expectedMerchant, contract: zeroLockAddress },
         { status: 402 }
       );
     }
