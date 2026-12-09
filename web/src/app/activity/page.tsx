@@ -13,6 +13,7 @@ const POOL_SETTLED = parseAbiItem(
 const PLEDGE_REVOKED = parseAbiItem(
   "event PledgeRevoked(bytes32 indexed poolId, address indexed payer)",
 );
+const GATE_MIN_AMOUNT = 30_000n;
 
 export default function ActivityPage() {
   const { net } = useNetwork();
@@ -30,20 +31,27 @@ export default function ActivityPage() {
         getLogsChunked(c, { address: net.zeroLock!, event: PLEDGE_REVOKED, fromBlock, toBlock: latest }),
       ]);
       const items = [
-        ...settled.map((l) => ({
-          kind: "Settled" as const,
-          block: l.blockNumber ?? 0n,
-          logIndex: l.logIndex ?? 0,
-          tx: l.transactionHash,
-          poolId: l.args.poolId ?? "0x",
-          detail: `${formatUnits((l.args.merchantAmount ?? 0n) + (l.args.relayerFee ?? 0n), TUSD8_DECIMALS)} tUSD8 · ${l.args.participantCount?.toString() ?? "0"} participants → ${short(l.args.merchant ?? "")}`,
-        })),
+        ...settled.map((l) => {
+          const count = l.args.participantCount ?? 0n;
+          const merchantAmt = l.args.merchantAmount ?? 0n;
+          const total = merchantAmt + (l.args.relayerFee ?? 0n);
+          return {
+            kind: "Settled" as const,
+            block: l.blockNumber ?? 0n,
+            logIndex: l.logIndex ?? 0,
+            tx: l.transactionHash,
+            poolId: l.args.poolId ?? "0x",
+            meetsGateMin: merchantAmt >= GATE_MIN_AMOUNT,
+            detail: `${formatUnits(total, TUSD8_DECIMALS)} tUSD8 · ${count.toString()} ${count === 1n ? "participant" : "participants"} → ${short(l.args.merchant ?? "")}`,
+          };
+        }),
         ...revoked.map((l) => ({
           kind: "Revoked" as const,
           block: l.blockNumber ?? 0n,
           logIndex: l.logIndex ?? 0,
           tx: l.transactionHash,
           poolId: l.args.poolId ?? "0x",
+          meetsGateMin: false,
           detail: `Pledge revoked by ${short(l.args.payer ?? "")}`,
         })),
       ];
@@ -60,6 +68,7 @@ export default function ActivityPage() {
           <p className="lede">
             Live settlements and revocations read directly from{" "}
             {net.zeroLock ? <a className="mono" href={addressUrl(net.zeroLock)} target="_blank" rel="noreferrer">{short(net.zeroLock)}</a> : "ZeroLockSplit"}.
+            Each settled row represents 1 atomic relayer transaction.
           </p>
         </div>
       </div>
@@ -77,7 +86,16 @@ export default function ActivityPage() {
             {feed.data.map((item, i) => (
               <div key={`${item.tx}-${i}`} className="line">
                 <span>
-                  <span className="tag" style={{ marginRight: 8 }}>{item.kind}</span>
+                  <span
+                    className="tag"
+                    style={
+                      item.kind === "Settled"
+                        ? { marginRight: 8, background: "var(--good-chip)", color: "var(--good)", border: "1px solid var(--good-line)" }
+                        : { marginRight: 8, background: "var(--warn-chip)", color: "var(--warn)", border: "1px solid var(--warn-line)" }
+                    }
+                  >
+                    {item.kind}
+                  </span>
                   <strong>{item.detail}</strong>
                   <span className="mono" style={{ marginLeft: 8, color: "var(--text-muted)", fontSize: 12 }}>
                     pool {short(item.poolId)} · block {item.block.toString()}
@@ -85,7 +103,14 @@ export default function ActivityPage() {
                 </span>
                 <span style={{ display: "flex", gap: 12 }}>
                   {item.kind === "Settled" && (
-                    <a href={`/api/resource?poolId=${item.poolId}`} target="_blank" rel="noreferrer">402 Receipt ↗</a>
+                    <a
+                      href={`/api/resource?poolId=${item.poolId}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ color: item.meetsGateMin ? "var(--good)" : "var(--warn)" }}
+                    >
+                      {item.meetsGateMin ? "Verify 402 Unlock ↗" : "Test 402 Reject ↗"}
+                    </a>
                   )}
                   {net.hasExplorer && item.tx && (
                     <a href={txUrl(item.tx)} target="_blank" rel="noreferrer">Explorer ↗</a>

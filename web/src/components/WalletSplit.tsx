@@ -115,7 +115,7 @@ export function WalletSplit() {
   return (
     <section className="card stack" aria-label="Wallet Split Mode">
       <div className="row-between">
-        <div><p className="eyebrow">Connected Wallet · Gasless EIP-3009</p><h2>Sign, Revoke &amp; Settle With Your Own Wallet</h2></div>
+        <div><p className="eyebrow">Independent Sandbox · 1-of-1 Gasless Pledge (Optional)</p><h2>Sign, Revoke &amp; Settle With Your Own MetaMask</h2></div>
         <span className="mono">{bal.data !== undefined ? `${Number(formatUnits(bal.data, TUSD8_DECIMALS)).toFixed(2)} tUSD8` : "Connect wallet"}</span>
       </div>
       <div style={{ display: "grid", gap: 10, gridTemplateColumns: "2fr 1fr" }}>
