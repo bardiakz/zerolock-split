@@ -1,0 +1,182 @@
+import { NextResponse } from "next/server";
+import {
+  BaseError,
+  createPublicClient,
+  createWalletClient,
+  http,
+  isAddress,
+  isHex,
+  parseSignature,
+  type Address,
+  type Hex,
+} from "viem";
+import { nonceManager, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
+import { aevumFork, isAnvilAccount, localAnvil, zeroLockSplitAbi } from "@aevum-kit/aevum";
+import { defaultNetwork, networkByChainId, type Network } from "@/lib/env";
+import { explain } from "@/lib/errors";
+
+export const runtime = "nodejs";
+
+const PER_IP_PER_MINUTE = 10;
+const DAILY_TX_LIMIT = Number(process.env.RELAYER_DAILY_TX_LIMIT ?? 300);
+const LOCAL_CHAINS = new Set<number>([localAnvil.id, aevumFork.id]);
+
+let cachedRelayer: PrivateKeyAccount | null | undefined;
+function getRelayer(): PrivateKeyAccount | undefined {
+  if (cachedRelayer !== undefined) return cachedRelayer ?? undefined;
+  const raw = process.env.RELAYER_PRIVATE_KEY?.trim();
+  const key = (raw?.startsWith("0x") ? raw : `0x${raw ?? ""}`) as Hex;
+  cachedRelayer = raw && isHex(key) && key.length === 66 ? privateKeyToAccount(key, { nonceManager }) : null;
+  return cachedRelayer ?? undefined;
+}
+
+function usable(account: PrivateKeyAccount | undefined, net: Network): PrivateKeyAccount | undefined {
+  if (!account) return undefined;
+  if (isAnvilAccount(account.address) && !LOCAL_CHAINS.has(net.chain.id)) return undefined;
+  return account;
+}
+
+const hits = new Map<string, number[]>();
+function limited(bucket: string, max: number): boolean {
+  const now = Date.now();
+  const recent = (hits.get(bucket) ?? []).filter((t) => now - t < 60_000);
+  recent.push(now);
+  hits.set(bucket, recent);
+  return recent.length > max;
+}
+
+let day = "";
+let sentToday = 0;
+function overDailyLimit(): boolean {
+  const today = new Date().toISOString().slice(0, 10);
+  if (today !== day) {
+    day = today;
+    sentToday = 0;
+  }
+  return sentToday >= DAILY_TX_LIMIT;
+}
+
+function clientIp(req: Request): string {
+  const trusted = process.env.TRUSTED_IP_HEADER?.trim().toLowerCase();
+  if (trusted) return req.headers.get(trusted)?.split(",")[0]?.trim() || "unknown";
+  const xff = req.headers.get("x-forwarded-for");
+  if (xff) return xff.split(",").at(-1)?.trim() || "unknown";
+  return req.headers.get("x-real-ip")?.trim() || "unknown";
+}
+
+const isUint = (v: unknown): v is string => typeof v === "string" && /^\d{1,78}$/.test(v);
+const fail = (error: string, status = 400) => NextResponse.json({ error }, { status });
+
+function networkFor(chainId: unknown): Network | undefined {
+  if (chainId === undefined || chainId === null || chainId === "") return defaultNetwork;
+  return networkByChainId(Number(chainId));
+}
+
+export async function GET(req: Request) {
+  const net = networkFor(new URL(req.url).searchParams.get("chainId"));
+  const account = net ? usable(getRelayer(), net) : undefined;
+  return NextResponse.json({
+    enabled: Boolean(account && net?.zeroLock),
+    relayer: account?.address ?? null,
+    zeroLock: net?.zeroLock ?? null,
+  });
+}
+
+export async function POST(req: Request) {
+  if (limited(`ip:${clientIp(req)}`, PER_IP_PER_MINUTE)) return fail("Too many requests. Wait a minute.", 429);
+
+  let body: Record<string, unknown>;
+  try {
+    body = await req.json();
+  } catch {
+    return fail("Invalid JSON.");
+  }
+
+  const net = networkFor(body.chainId);
+  if (!net || !net.zeroLock) return fail("ZeroLockSplit is not configured for this network.", 503);
+  const account = usable(getRelayer(), net);
+  if (!account) return fail("Relayer is not configured on this network.", 503);
+  if (overDailyLimit()) return fail("Relayer reached its daily transaction cap.", 503);
+
+  const rawPool = body.pool as Record<string, unknown> | undefined;
+  const rawPledges = body.pledges;
+  if (!rawPool || !Array.isArray(rawPledges) || rawPledges.length === 0 || rawPledges.length > 20) {
+    return fail("Malformed pool or pledges.");
+  }
+  if (
+    !(typeof rawPool.merchant === "string" && isAddress(rawPool.merchant)) ||
+    !isUint(rawPool.targetAmount) ||
+    !isUint(rawPool.deadline) ||
+    !(typeof rawPool.salt === "string" && isHex(rawPool.salt) && rawPool.salt.length === 66) ||
+    typeof rawPool.agentsOnly !== "boolean"
+  ) {
+    return fail("Malformed pool parameters.");
+  }
+
+  const pool = {
+    merchant: rawPool.merchant as Address,
+    targetAmount: BigInt(rawPool.targetAmount),
+    deadline: BigInt(rawPool.deadline),
+    salt: rawPool.salt as Hex,
+    agentsOnly: rawPool.agentsOnly,
+  };
+
+  const pledges = [];
+  for (const item of rawPledges) {
+    const p = item as Record<string, unknown>;
+    if (
+      !(typeof p.payer === "string" && isAddress(p.payer)) ||
+      !isUint(p.amount) ||
+      !isUint(p.validAfter) ||
+      !isUint(p.validBefore) ||
+      !(typeof p.signature === "string" && isHex(p.signature))
+    ) {
+      return fail("Malformed pledge entry.");
+    }
+    let v: bigint | undefined, r: Hex, s: Hex, yParity: number | undefined;
+    try {
+      ({ v, r, s, yParity } = parseSignature(p.signature as Hex));
+    } catch {
+      return fail(`Invalid signature for payer ${p.payer}.`);
+    }
+    const vNum = v !== undefined ? Number(v) : 27 + (yParity ?? 0);
+    pledges.push({
+      payer: p.payer as Address,
+      amount: BigInt(p.amount),
+      validAfter: BigInt(p.validAfter),
+      validBefore: BigInt(p.validBefore),
+      v: vNum,
+      r,
+      s,
+    });
+  }
+
+  const transport = http(undefined, { retryCount: 4, retryDelay: 500 });
+  const client = createPublicClient({ chain: net.chain, transport });
+  const wallet = createWalletClient({ account, chain: net.chain, transport });
+
+  try {
+    const id = await client.readContract({
+      address: net.zeroLock,
+      abi: zeroLockSplitAbi,
+      functionName: "poolId",
+      args: [pool],
+    });
+    const call = {
+      account,
+      address: net.zeroLock,
+      abi: zeroLockSplitAbi,
+      functionName: "settlePool",
+      args: [pool, pledges],
+    } as const;
+    await client.simulateContract(call);
+    const hash = await wallet.writeContract({ ...call, type: "legacy" });
+    sentToday++;
+    return NextResponse.json({ hash, poolId: id });
+  } catch (e) {
+    if (e instanceof BaseError && /insufficient funds/i.test(e.message)) {
+      return fail("The relayer is out of tQDAY gas.", 503);
+    }
+    return fail(explain(e));
+  }
+}

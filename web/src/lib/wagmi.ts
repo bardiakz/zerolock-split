@@ -9,10 +9,8 @@ import type { Chain } from "viem";
 import { createConfig, http, type Transport } from "wagmi";
 import { networks, walletConnectProjectId } from "./env";
 
-const appName = "Aevum Starter Kit";
+const appName = "ZeroLock Split";
 
-// With a WalletConnect project id: extension wallets + QR for mobile wallets.
-// Without one: any injected browser wallet (MetaMask, Rabby, …) still works.
 const connectors = connectorsForWallets(
   walletConnectProjectId
     ? [
@@ -28,6 +26,8 @@ const chains = networks.map((n) => n.chain) as [Chain, ...Chain[]];
 export const wagmiConfig = createConfig({
   chains,
   connectors,
-  transports: Object.fromEntries(chains.map((c) => [c.id, http()])) as Record<number, Transport>,
+  transports: Object.fromEntries(
+    chains.map((c) => [c.id, http(undefined, { retryCount: 4, retryDelay: 500 })]),
+  ) as Record<number, Transport>,
   ssr: true,
 });

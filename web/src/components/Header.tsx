@@ -9,8 +9,7 @@ import { GitHubIcon } from "./Icons";
 import { useNetwork } from "@/lib/network";
 
 const links = [
-  { href: "/", label: "Setup" },
-  { href: "/checkout", label: "Checkout" },
+  { href: "/", label: "Split Pool" },
   { href: "/activity", label: "Activity" },
   { href: "/docs", label: "Docs" },
 ];
@@ -27,7 +26,7 @@ export function Header() {
         <div className="shell">
           <Link href="/" className="brand">
             <span className="brand-mark" aria-hidden="true" />
-            <span className="brand-name">Aevum Starter Kit</span>
+            <span className="brand-name">ZeroLock Split</span>
           </Link>
           <nav className="nav" aria-label="Main">
             {links.map((l) => {
@@ -70,8 +69,7 @@ export function Header() {
         <div className="banner info" role="status">
           <div className="shell">
             <span>
-              Confirm the switch to <strong>{switchingTo.chain.name}</strong> in your wallet. If no window opened, click the wallet icon in your
-              browser toolbar.
+              Confirm the switch to <strong>{switchingTo.chain.name}</strong> in your wallet.
             </span>
           </div>
         </div>

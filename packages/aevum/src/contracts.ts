@@ -40,3 +40,37 @@ export const checkoutAbi = parseAbi([
   "error ZeroAmount()",
   "error ZeroAddress()",
 ]);
+
+/** Deployed ZeroLockSplit on QDay Aevum Testnet (Chain ID 44005). */
+export const ZEROLOCK_AEVUM_ADDRESS: Address = "0xf60CE58649D7eE4591e361661C904819043e885a";
+export const ZEROLOCK_AEVUM_DEPLOY_BLOCK = 5276865n;
+
+/** ABI of contracts/src/ZeroLockSplit.sol. */
+export const zeroLockSplitAbi = parseAbi([
+  "function token() view returns (address)",
+  "function MAX_PLEDGES() view returns (uint256)",
+  "function nextAgentId() view returns (uint256)",
+  "function agentIdOf(address wallet) view returns (uint256)",
+  "function agentURI(uint256 agentId) view returns (string)",
+  "function registerAgent(string metadataURI) returns (uint256 agentId)",
+  "function revokePledge(bytes32 id)",
+  "function settlePool((address merchant, uint256 targetAmount, uint64 deadline, bytes32 salt, bool agentsOnly) pool, (address payer, uint256 amount, uint256 validAfter, uint256 validBefore, uint8 v, bytes32 r, bytes32 s)[] pledges)",
+  "function poolId((address merchant, uint256 targetAmount, uint64 deadline, bytes32 salt, bool agentsOnly) pool) view returns (bytes32)",
+  "function authorizationNonce(bytes32 id, address payer) view returns (bytes32)",
+  "function settlementOf(bytes32 id) view returns ((address merchant, uint256 totalAmount, uint256 settledAt, uint256 participantCount, bool settled))",
+  "function isSettled(bytes32 id) view returns (bool)",
+  "function isRevoked(bytes32 id, address payer) view returns (bool)",
+  "event AgentRegistered(uint256 indexed agentId, address indexed wallet, string metadataURI)",
+  "event PledgeRevoked(bytes32 indexed poolId, address indexed payer)",
+  "event PledgePulled(bytes32 indexed poolId, address indexed payer, uint256 amount)",
+  "event PoolSettled(bytes32 indexed poolId, address indexed merchant, uint256 totalAmount, uint256 participantCount)",
+  "error ZeroAddress()",
+  "error ZeroAmount()",
+  "error ReentrantCall()",
+  "error InvalidPledgeCount(uint256 count)",
+  "error PoolAlreadySettled(bytes32 poolId)",
+  "error PoolExpired(bytes32 poolId, uint64 deadline)",
+  "error PledgeIsRevoked(bytes32 poolId, address payer)",
+  "error UnregisteredAgent(address payer)",
+  "error TargetMismatch(uint256 expected, uint256 actual)",
+]);
