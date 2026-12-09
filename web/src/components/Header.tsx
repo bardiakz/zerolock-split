@@ -25,7 +25,8 @@ export function Header() {
       <header className="topbar">
         <div className="shell">
           <Link href="/" className="brand">
-            <span className="brand-mark" aria-hidden="true" />
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/logo.jpg" alt="ZeroLock Split" width={28} height={28} style={{ borderRadius: 6, objectFit: "cover", display: "block" }} />
             <span className="brand-name">ZeroLock Split</span>
           </Link>
           <nav className="nav" aria-label="Main">
