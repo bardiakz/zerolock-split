@@ -41,36 +41,43 @@ export const checkoutAbi = parseAbi([
   "error ZeroAddress()",
 ]);
 
-/** Deployed ZeroLockSplit on QDay Aevum Testnet (Chain ID 44005). */
-export const ZEROLOCK_AEVUM_ADDRESS: Address = "0xf60CE58649D7eE4591e361661C904819043e885a";
-export const ZEROLOCK_AEVUM_DEPLOY_BLOCK = 5276865n;
+/** Deployed ZeroLockSplit v2 on QDay Aevum Testnet (Chain ID 44005). */
+export const ZEROLOCK_AEVUM_ADDRESS: Address = "0xfcC7B2d75489E6108a25FCBc633B0CDd23c66914";
+export const ZEROLOCK_AEVUM_DEPLOY_BLOCK = 5293759n;
 
-/** ABI of contracts/src/ZeroLockSplit.sol. */
+/** ABI of contracts/src/ZeroLockSplit.sol (v2). */
 export const zeroLockSplitAbi = parseAbi([
   "function token() view returns (address)",
+  "function MAX_FEE_BPS() view returns (uint16)",
   "function MAX_PLEDGES() view returns (uint256)",
   "function nextAgentId() view returns (uint256)",
-  "function agentIdOf(address wallet) view returns (uint256)",
-  "function agentURI(uint256 agentId) view returns (string)",
-  "function registerAgent(string metadataURI) returns (uint256 agentId)",
-  "function revokePledge(bytes32 id)",
-  "function settlePool((address merchant, uint256 targetAmount, uint64 deadline, bytes32 salt, bool agentsOnly) pool, (address payer, uint256 amount, uint256 validAfter, uint256 validBefore, uint8 v, bytes32 r, bytes32 s)[] pledges)",
-  "function poolId((address merchant, uint256 targetAmount, uint64 deadline, bytes32 salt, bool agentsOnly) pool) view returns (bytes32)",
-  "function authorizationNonce(bytes32 id, address payer) view returns (bytes32)",
-  "function settlementOf(bytes32 id) view returns ((address merchant, uint256 totalAmount, uint256 settledAt, uint256 participantCount, bool settled))",
-  "function isSettled(bytes32 id) view returns (bool)",
+  "function receiptOf(bytes32 id) view returns (address merchant, uint64 settledAt, uint16 participantCount, address relayer, uint128 merchantAmount, uint128 relayerFee)",
   "function isRevoked(bytes32 id, address payer) view returns (bool)",
-  "event AgentRegistered(uint256 indexed agentId, address indexed wallet, string metadataURI)",
-  "event PledgeRevoked(bytes32 indexed poolId, address indexed payer)",
+  "function agentIdOf(address wallet) view returns (uint256)",
+  "function agentMetadataURI(uint256 agentId) view returns (string)",
+  "function isSettled(bytes32 id) view returns (bool)",
+  "function poolId((address merchant, uint256 targetAmount, uint64 deadline, bytes32 salt, bool agentsOnly, uint16 feeBps) pool) view returns (bytes32)",
+  "function authorizationNonce(bytes32 id, address payer) view returns (bytes32)",
+  "function registerAgent(string metadataURI) returns (uint256 id)",
+  "function deactivateAgent()",
+  "function revokePledge(bytes32 id)",
+  "function settlePool((address merchant, uint256 targetAmount, uint64 deadline, bytes32 salt, bool agentsOnly, uint16 feeBps) pool, (address payer, uint256 amount, uint256 validAfter, uint256 validBefore, uint8 v, bytes32 r, bytes32 s)[] pledges)",
+  "event PoolSettled(bytes32 indexed poolId, address indexed merchant, address indexed relayer, uint256 merchantAmount, uint256 relayerFee, uint256 participantCount)",
   "event PledgePulled(bytes32 indexed poolId, address indexed payer, uint256 amount)",
-  "event PoolSettled(bytes32 indexed poolId, address indexed merchant, uint256 totalAmount, uint256 participantCount)",
+  "event PledgeRevoked(bytes32 indexed poolId, address indexed payer)",
+  "event AgentRegistered(uint256 indexed agentId, address indexed wallet, string metadataURI)",
+  "event AgentDeactivated(uint256 indexed agentId, address indexed wallet)",
   "error ZeroAddress()",
+  "error InvalidMerchant()",
   "error ZeroAmount()",
-  "error ReentrantCall()",
-  "error InvalidPledgeCount(uint256 count)",
-  "error PoolAlreadySettled(bytes32 poolId)",
+  "error AmountOverflow()",
+  "error FeeTooHigh(uint16 feeBps, uint16 maxFeeBps)",
   "error PoolExpired(bytes32 poolId, uint64 deadline)",
+  "error PoolAlreadySettled(bytes32 poolId)",
+  "error EmptyPledges()",
+  "error TooManyPledges(uint256 count, uint256 maxPledges)",
+  "error TargetMismatch(uint256 target, uint256 actual)",
   "error PledgeIsRevoked(bytes32 poolId, address payer)",
   "error UnregisteredAgent(address payer)",
-  "error TargetMismatch(uint256 expected, uint256 actual)",
+  "error AgentAlreadyRegistered(address wallet, uint256 agentId)",
 ]);
