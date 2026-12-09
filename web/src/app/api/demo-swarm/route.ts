@@ -12,7 +12,11 @@ import {
 import { explain } from "@/lib/errors";
 
 export const runtime = "nodejs";
-const SHARE = 10_000n; // 0.01 tUSD8 per agent -> 0.03 tUSD8 total
+const DEFAULT_SHARE = 10_000n; // 0.01 tUSD8
+const MAX_BUILTIN_SHARE = 50_000n; // 0.05 tUSD8 cap per built-in agent per pool
+const MAX_CUSTOM_SHARE = 100_000_000n; // 100 tUSD8 cap per custom agent
+const MIN_TARGET_AMOUNT = 1_000n; // 0.001 tUSD8
+const MIN_REVOKE_GAS = 500_000_000_000_000n; // 0.0005 tQDAY
 const AGENT_NAMES = ["Agent Alpha (Data)", "Agent Beta (Compute)", "Agent Gamma (Verify)"] as const;
 const STAGED_TTL_MS = 9 * 60_000;
 
@@ -48,6 +52,8 @@ function clientIp(req: Request): string {
   return req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || req.headers.get("x-real-ip")?.trim() || "unknown";
 }
 
+const isUint = (v: unknown): v is string => typeof v === "string" && /^\d{1,18}$/.test(v);
+
 interface StagedPledge {
   payer: Address;
   amount: bigint;
@@ -57,7 +63,18 @@ interface StagedPledge {
   r: Hex;
   s: Hex;
   sigPreview: string;
-  noncePreview: string;
+}
+
+interface StagedParticipant {
+  kind: "builtin" | "custom";
+  builtInIndex?: 0 | 1 | 2;
+  address: Address;
+  amount: bigint;
+  nonce: Hex;
+  pledge: StagedPledge | null;
+  revoked: boolean;
+  revokeTxHash?: Hex;
+  revokeBlock?: string;
 }
 
 interface StagedPool {
@@ -73,10 +90,7 @@ interface StagedPool {
   };
   validAfter: bigint;
   validBefore: bigint;
-  pledges: (StagedPledge | null)[];
-  revokedByBeta: boolean;
-  revokeTxHash?: Hex;
-  revokeBlock?: string;
+  participants: StagedParticipant[];
   settled: boolean;
 }
 
@@ -96,18 +110,26 @@ function pruneStaged() {
 function serializeStaged(s: StagedPool) {
   return {
     poolId: s.id,
+    targetAmount: s.pool.targetAmount.toString(),
     targetTotal: formatUnits(s.pool.targetAmount, TUSD8_DECIMALS),
     agentsOnly: s.pool.agentsOnly,
     deadline: s.pool.deadline.toString(),
-    revokedByBeta: s.revokedByBeta,
-    revokeTxHash: s.revokeTxHash ?? null,
-    revokeBlock: s.revokeBlock ?? null,
+    validAfter: s.validAfter.toString(),
+    validBefore: s.validBefore.toString(),
     settled: s.settled,
-    pledges: s.pledges.map((p) =>
-      p
-        ? { signed: true, sigPreview: p.sigPreview, noncePreview: p.noncePreview }
-        : { signed: false, sigPreview: null, noncePreview: null }
-    ),
+    participants: s.participants.map((p) => ({
+      kind: p.kind,
+      builtInIndex: p.builtInIndex ?? null,
+      address: p.address,
+      amount: p.amount.toString(),
+      amountFormatted: formatUnits(p.amount, TUSD8_DECIMALS),
+      nonce: p.nonce,
+      signed: Boolean(p.pledge),
+      sigPreview: p.pledge?.sigPreview ?? null,
+      revoked: p.revoked,
+      revokeTxHash: p.revokeTxHash ?? null,
+      revokeBlock: p.revokeBlock ?? null,
+    })),
   };
 }
 
@@ -150,59 +172,142 @@ export async function GET() {
   const cfg = loadCfg();
   if (!cfg.relayer || !cfg.agents || !cfg.merchant) return NextResponse.json({ enabled: false, contract: cfg.contract });
   const { client } = getClient();
-  const [ids, bals, gas] = await Promise.all([
+  const [ids, bals, relayerGas, agentGases] = await Promise.all([
     Promise.all(cfg.agents.map((a) => client.readContract({ address: cfg.contract, abi: zeroLockSplitAbi, functionName: "agentIdOf", args: [a.address] }))),
     balances(client, cfg.agents.map((a) => a.address), cfg.merchant),
     client.getBalance({ address: cfg.relayer.address }),
+    Promise.all(cfg.agents.map((a) => client.getBalance({ address: a.address }))),
   ]);
   return NextResponse.json({
-    enabled: true, contract: cfg.contract, relayer: cfg.relayer.address,
-    relayerGas: Number(formatEther(gas)).toFixed(4), merchant: cfg.merchant, merchantBalance: bals.merchant,
-    sharePerAgent: formatUnits(SHARE, TUSD8_DECIMALS), targetTotal: formatUnits(SHARE * 3n, TUSD8_DECIMALS),
+    enabled: true,
+    contract: cfg.contract,
+    relayer: cfg.relayer.address,
+    relayerGas: Number(formatEther(relayerGas)).toFixed(4),
+    merchant: cfg.merchant,
+    merchantBalance: bals.merchant,
+    sharePerAgent: formatUnits(DEFAULT_SHARE, TUSD8_DECIMALS),
+    targetTotal: formatUnits(DEFAULT_SHARE * 3n, TUSD8_DECIMALS),
     agentsOnly: ids.every((id) => id > 0n),
-    agents: cfg.agents.map((a, i) => ({ name: AGENT_NAMES[i], address: a.address, agentId: ids[i].toString(), balance: bals.agents[i] })),
+    agents: cfg.agents.map((a, i) => ({
+      name: AGENT_NAMES[i],
+      address: a.address,
+      agentId: ids[i].toString(),
+      balance: bals.agents[i],
+      gasBalance: Number(formatEther(agentGases[i])).toFixed(4),
+      canRevoke: agentGases[i] >= MIN_REVOKE_GAS,
+    })),
   });
 }
 
 export async function POST(req: Request) {
   const ip = clientIp(req);
-  if (limited(`demo-ui:${ip}`, 45)) return NextResponse.json({ error: "Too many requests. Wait a minute." }, { status: 429 });
+  if (limited(`demo-ui:${ip}`, 60)) return NextResponse.json({ error: "Too many requests. Wait a minute." }, { status: 429 });
 
   const cfg = loadCfg();
   if (!cfg.relayer || !cfg.agents || !cfg.merchant) return NextResponse.json({ error: "Demo wallets not configured." }, { status: 503 });
 
-  let body: { action?: string; poolId?: string; agentIndex?: number | "all"; tamperMerchant?: boolean } = {};
+  let body: {
+    action?: string;
+    poolId?: string;
+    agentIndex?: number | "all";
+    builtInShares?: unknown;
+    customParticipants?: unknown;
+    payer?: string;
+    signature?: string;
+    txHash?: string;
+    tamperMerchant?: boolean;
+  } = {};
   try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON." }, { status: 400 }); }
 
   const { transport, client } = getClient();
-  const addrs = cfg.agents.map((a) => a.address);
+  const builtInAddrs = cfg.agents.map((a) => a.address);
   pruneStaged();
 
-  // 1. CREATE A NEW STAGED POOL (0 gas, 0 tx)
+  // 1. CREATE A NEW STAGED POOL WITH CUSTOM SHARES + OPTIONAL CUSTOM AGENTS (0 gas, 0 tx)
   if (body.action === "create") {
     try {
+      const shares: bigint[] = [DEFAULT_SHARE, DEFAULT_SHARE, DEFAULT_SHARE];
+      if (body.builtInShares !== undefined) {
+        if (!Array.isArray(body.builtInShares) || body.builtInShares.length !== 3) {
+          return NextResponse.json({ error: "builtInShares must be an array of 3 base-unit amounts." }, { status: 400 });
+        }
+        for (let i = 0; i < 3; i++) {
+          if (!isUint(body.builtInShares[i])) return NextResponse.json({ error: "Invalid built-in share amount." }, { status: 400 });
+          const amt = BigInt(body.builtInShares[i]);
+          if (amt > MAX_BUILTIN_SHARE) {
+            return NextResponse.json({ error: "Built-in demo agent shares are capped at 0.05 tUSD8 each." }, { status: 400 });
+          }
+          shares[i] = amt;
+        }
+      }
+
+      const seen = new Set<string>();
+      const draft: { kind: "builtin" | "custom"; builtInIndex?: 0 | 1 | 2; address: Address; amount: bigint }[] = [];
+      for (let i = 0; i < 3; i++) {
+        if (shares[i] > 0n) {
+          seen.add(cfg.agents[i].address.toLowerCase());
+          draft.push({ kind: "builtin", builtInIndex: i as 0 | 1 | 2, address: cfg.agents[i].address, amount: shares[i] });
+        }
+      }
+
+      if (Array.isArray(body.customParticipants)) {
+        if (body.customParticipants.length > 10) {
+          return NextResponse.json({ error: "At most 10 custom agents per pool." }, { status: 400 });
+        }
+        for (const item of body.customParticipants) {
+          const c = item as { address?: unknown; amount?: unknown };
+          if (typeof c.address !== "string" || !isAddress(c.address) || !isUint(c.amount)) {
+            return NextResponse.json({ error: "Malformed custom agent entry." }, { status: 400 });
+          }
+          const lower = c.address.toLowerCase();
+          if (seen.has(lower)) return NextResponse.json({ error: "Duplicate participant address in pool." }, { status: 400 });
+          const amt = BigInt(c.amount);
+          if (amt <= 0n || amt > MAX_CUSTOM_SHARE) {
+            return NextResponse.json({ error: "Custom agent share must be between 0.000001 and 100 tUSD8." }, { status: 400 });
+          }
+          seen.add(lower);
+          draft.push({ kind: "custom", address: c.address as Address, amount: amt });
+        }
+      }
+
+      if (draft.length === 0 || draft.length > 25) {
+        return NextResponse.json({ error: "Pool must include between 1 and 25 participants with non-zero shares." }, { status: 400 });
+      }
+      const targetAmount = draft.reduce((sum, p) => sum + p.amount, 0n);
+      if (targetAmount < MIN_TARGET_AMOUNT) {
+        return NextResponse.json({ error: "Total pool target must be at least 0.001 tUSD8." }, { status: 400 });
+      }
+
       const ids = await Promise.all(
-        cfg.agents.map((a) => client.readContract({ address: cfg.contract, abi: zeroLockSplitAbi, functionName: "agentIdOf", args: [a.address] }))
+        draft.map((p) => client.readContract({ address: cfg.contract, abi: zeroLockSplitAbi, functionName: "agentIdOf", args: [p.address] }))
       );
       const agentsOnly = ids.every((id) => id > 0n);
       const { validAfter, validBefore } = authorizationWindow(600);
       const pool = {
         merchant: cfg.merchant,
-        targetAmount: SHARE * 3n,
+        targetAmount,
         deadline: validBefore - 60n,
         salt: `0x${randomBytes(32).toString("hex")}` as Hex,
         agentsOnly,
         feeBps: 0,
       };
       const id = await client.readContract({ address: cfg.contract, abi: zeroLockSplitAbi, functionName: "poolId", args: [pool] });
+      const nonces = await Promise.all(
+        draft.map((p) => client.readContract({ address: cfg.contract, abi: zeroLockSplitAbi, functionName: "authorizationNonce", args: [id, p.address] }))
+      );
+
       const staged: StagedPool = {
         id,
         createdAt: Date.now(),
         pool,
         validAfter,
         validBefore,
-        pledges: [null, null, null],
-        revokedByBeta: false,
+        participants: draft.map((p, i) => ({
+          ...p,
+          nonce: nonces[i],
+          pledge: null,
+          revoked: false,
+        })),
         settled: false,
       };
       stagedPools.set(id, staged);
@@ -221,48 +326,41 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "This staged pool is already settled. Click 'New Pool' for a fresh round." }, { status: 409 });
   }
 
-  // 2. SIGN ONE OR ALL AGENTS OFF-CHAIN (0 gas, 0 tx)
+  // 2. SIGN BUILT-IN AGENT(S) OFF-CHAIN (0 gas, 0 tx)
   if (body.action === "sign") {
-    const indices =
+    const targets =
       body.agentIndex === "all"
-        ? [0, 1, 2]
+        ? staged.participants.filter((p) => p.kind === "builtin")
         : typeof body.agentIndex === "number" && [0, 1, 2].includes(body.agentIndex)
-          ? [body.agentIndex]
+          ? staged.participants.filter((p) => p.kind === "builtin" && p.builtInIndex === body.agentIndex)
           : null;
-    if (!indices) return NextResponse.json({ error: "Invalid agentIndex (0, 1, 2, or 'all')." }, { status: 400 });
+    if (!targets) return NextResponse.json({ error: "Invalid agentIndex (0, 1, 2, or 'all')." }, { status: 400 });
 
     try {
       await Promise.all(
-        indices.map(async (i) => {
-          if (staged.pledges[i]) return;
-          const agent = cfg.agents![i];
-          const nonce = await client.readContract({
-            address: cfg.contract,
-            abi: zeroLockSplitAbi,
-            functionName: "authorizationNonce",
-            args: [staged.id, agent.address],
-          });
+        targets.map(async (p) => {
+          if (p.pledge || p.builtInIndex === undefined) return;
+          const agent = cfg.agents![p.builtInIndex];
           const sig = await agent.signTypedData(
             checkoutTypedData(aevumTestnet.id, TUSD8_ADDRESS, {
               from: agent.address,
               to: cfg.contract,
-              value: SHARE,
+              value: p.amount,
               validAfter: staged.validAfter,
               validBefore: staged.validBefore,
-              nonce,
+              nonce: p.nonce,
             })
           );
           const { v, r, s, yParity } = parseSignature(sig);
-          staged.pledges[i] = {
+          p.pledge = {
             payer: agent.address,
-            amount: SHARE,
+            amount: p.amount,
             validAfter: staged.validAfter,
             validBefore: staged.validBefore,
             v: v !== undefined ? Number(v) : 27 + (yParity ?? 0),
             r,
             s,
             sigPreview: `${sig.slice(0, 10)}…${sig.slice(-6)}`,
-            noncePreview: `${nonce.slice(0, 10)}…${nonce.slice(-6)}`,
           };
         })
       );
@@ -272,10 +370,40 @@ export async function POST(req: Request) {
     }
   }
 
-  // 3. AGENT BETA REVOKES ON-CHAIN (1 real tx from Agent Beta)
+  // 3. ATTACH A CUSTOM BROWSER AGENT'S OFF-CHAIN SIGNATURE (0 gas, 0 tx)
+  if (body.action === "submitCustomPledge") {
+    if (typeof body.payer !== "string" || !isAddress(body.payer) || typeof body.signature !== "string" || !isHex(body.signature)) {
+      return NextResponse.json({ error: "Invalid payer address or EIP-3009 signature." }, { status: 400 });
+    }
+    const p = staged.participants.find((x) => x.kind === "custom" && x.address.toLowerCase() === body.payer!.toLowerCase());
+    if (!p) return NextResponse.json({ error: "Custom agent is not part of this staged pool." }, { status: 404 });
+    try {
+      const { v, r, s, yParity } = parseSignature(body.signature as Hex);
+      p.pledge = {
+        payer: p.address,
+        amount: p.amount,
+        validAfter: staged.validAfter,
+        validBefore: staged.validBefore,
+        v: v !== undefined ? Number(v) : 27 + (yParity ?? 0),
+        r,
+        s,
+        sigPreview: `${body.signature.slice(0, 10)}…${body.signature.slice(-6)}`,
+      };
+      return NextResponse.json({ staged: serializeStaged(staged) });
+    } catch {
+      return NextResponse.json({ error: "Malformed EIP-3009 signature." }, { status: 400 });
+    }
+  }
+
+  // 4. ANY GAS-FUNDED BUILT-IN AGENT REVOKES ON-CHAIN
   if (body.action === "revoke") {
-    if (staged.revokedByBeta) {
-      return NextResponse.json({ staged: serializeStaged(staged), revokeTxHash: staged.revokeTxHash, blockNumber: staged.revokeBlock });
+    if (typeof body.agentIndex !== "number" || ![0, 1, 2].includes(body.agentIndex)) {
+      return NextResponse.json({ error: "Invalid agentIndex (0, 1, or 2)." }, { status: 400 });
+    }
+    const p = staged.participants.find((x) => x.kind === "builtin" && x.builtInIndex === body.agentIndex);
+    if (!p) return NextResponse.json({ error: "That agent is not part of this pool." }, { status: 404 });
+    if (p.revoked) {
+      return NextResponse.json({ staged: serializeStaged(staged), revokeTxHash: p.revokeTxHash, blockNumber: p.revokeBlock });
     }
     if (limited(`demo-tx:${ip}`, 8)) return NextResponse.json({ error: "On-chain demo rate limit hit. Wait a minute." }, { status: 429 });
     if (demoInFlight) return NextResponse.json({ error: "Another demo transaction is settling. Retry in a few seconds." }, { status: 409 });
@@ -283,19 +411,26 @@ export async function POST(req: Request) {
     demoInFlight = true;
     let demoSlotClaimed = false;
     try {
+      const agent = cfg.agents[body.agentIndex];
+      const gas = await client.getBalance({ address: agent.address });
+      if (gas < MIN_REVOKE_GAS) {
+        return NextResponse.json(
+          { error: `${AGENT_NAMES[body.agentIndex]} holds ${Number(formatEther(gas)).toFixed(4)} tQDAY. Copy its address and send tQDAY gas to enable on-chain revocation.` },
+          { status: 400 }
+        );
+      }
       if (!claimDemoSlot()) return NextResponse.json({ error: "Demo daily transaction limit reached." }, { status: 429 });
       demoSlotClaimed = true;
-      const a2 = cfg.agents[1];
-      const w2 = createWalletClient({ account: a2, chain: aevumTestnet, transport });
-      const rCall = { account: a2, address: cfg.contract, abi: zeroLockSplitAbi, functionName: "revokePledge", args: [staged.id] } as const;
+      const w = createWalletClient({ account: agent, chain: aevumTestnet, transport });
+      const rCall = { account: agent, address: cfg.contract, abi: zeroLockSplitAbi, functionName: "revokePledge", args: [staged.id] } as const;
       await client.simulateContract(rCall);
-      const revokeTxHash = await w2.writeContract({ ...rCall, type: "legacy" });
+      const revokeTxHash = await w.writeContract({ ...rCall, type: "legacy" });
       const rRec = await client.waitForTransactionReceipt({ hash: revokeTxHash });
       if (rRec.status !== "success") throw new Error("Revocation transaction reverted on-chain.");
-      staged.revokedByBeta = true;
-      staged.revokeTxHash = revokeTxHash;
-      staged.revokeBlock = rRec.blockNumber.toString();
-      return NextResponse.json({ staged: serializeStaged(staged), revokeTxHash, blockNumber: staged.revokeBlock });
+      p.revoked = true;
+      p.revokeTxHash = revokeTxHash;
+      p.revokeBlock = rRec.blockNumber.toString();
+      return NextResponse.json({ staged: serializeStaged(staged), revokeTxHash, blockNumber: p.revokeBlock });
     } catch (e) {
       if (demoSlotClaimed) demoSentToday = Math.max(0, demoSentToday - 1);
       return NextResponse.json({ error: explain(e) }, { status: 400 });
@@ -304,22 +439,48 @@ export async function POST(req: Request) {
     }
   }
 
-  // 4. SETTLE OR VERIFY ON-CHAIN REJECTION (tamper / revoke / partial / full atomic tx)
-  if (body.action === "settle") {
-    const active = staged.pledges.filter((p): p is StagedPledge => p !== null);
-    if (active.length === 0) {
-      return NextResponse.json({ error: "Sign at least one agent off-chain before testing settlement." }, { status: 400 });
+  // 5. RECORD A VERIFIED CUSTOM BROWSER AGENT ON-CHAIN REVOCATION
+  if (body.action === "markCustomRevoked") {
+    if (typeof body.payer !== "string" || !isAddress(body.payer) || typeof body.txHash !== "string" || !isHex(body.txHash) || body.txHash.length !== 66) {
+      return NextResponse.json({ error: "Invalid payer or revoke txHash." }, { status: 400 });
     }
-    const contractPledges = active.map(({ payer, amount, validAfter, validBefore, v, r, s }) => ({
+    const p = staged.participants.find((x) => x.kind === "custom" && x.address.toLowerCase() === body.payer!.toLowerCase());
+    if (!p) return NextResponse.json({ error: "Custom agent is not in this staged pool." }, { status: 404 });
+    try {
+      const rec = await client.getTransactionReceipt({ hash: body.txHash as Hex });
+      if (
+        rec.status !== "success" ||
+        rec.from.toLowerCase() !== p.address.toLowerCase() ||
+        rec.to?.toLowerCase() !== cfg.contract.toLowerCase()
+      ) {
+        return NextResponse.json({ error: "Revocation receipt did not match this agent and contract." }, { status: 400 });
+      }
+      p.revoked = true;
+      p.revokeTxHash = body.txHash as Hex;
+      p.revokeBlock = rec.blockNumber.toString();
+      return NextResponse.json({ staged: serializeStaged(staged) });
+    } catch (e) {
+      return NextResponse.json({ error: explain(e) }, { status: 400 });
+    }
+  }
+
+  // 6. SETTLE OR VERIFY ON-CHAIN REJECTION (tamper / revoke / partial / full atomic tx)
+  if (body.action === "settle") {
+    const active = staged.participants.filter((p): p is StagedParticipant & { pledge: StagedPledge } => p.pledge !== null);
+    if (active.length === 0) {
+      return NextResponse.json({ error: "Sign at least one participant off-chain before testing settlement." }, { status: 400 });
+    }
+    const contractPledges = active.map(({ pledge: { payer, amount, validAfter, validBefore, v, r, s } }) => ({
       payer, amount, validAfter, validBefore, v, r, s,
     }));
 
+    const revokedEntry = staged.participants.find((p) => p.revoked);
     const tamper = Boolean(body.tamperMerchant);
-    const shouldSimulateReject = tamper || staged.revokedByBeta || active.length < 3;
+    const shouldSimulateReject = tamper || Boolean(revokedEntry) || active.length < staged.participants.length;
 
     if (shouldSimulateReject) {
       try {
-        const before = await balances(client, addrs, cfg.merchant);
+        const before = await balances(client, builtInAddrs, cfg.merchant);
         const attacker: Address = "0x000000000000000000000000000000000000dEaD";
         const targetPool = tamper ? { ...staged.pool, merchant: attacker } : staged.pool;
         let revertReason: string | null = null;
@@ -337,15 +498,16 @@ export async function POST(req: Request) {
         if (!revertReason) {
           return NextResponse.json({ error: "Unexpectedly passed simulation without reverting." }, { status: 500 });
         }
-        const scenario = tamper ? "tamper" : staged.revokedByBeta ? "revoke" : "partial";
+        const scenario = tamper ? "tamper" : revokedEntry ? "revoke" : "partial";
         return NextResponse.json({
           scenario,
           blocked: true,
           poolId: staged.id,
           signedCount: active.length,
+          totalCount: staged.participants.length,
           attemptedMerchant: tamper ? attacker : undefined,
-          revokeTxHash: staged.revokeTxHash,
-          blockNumber: staged.revokeBlock,
+          revokeTxHash: revokedEntry?.revokeTxHash,
+          blockNumber: revokedEntry?.revokeBlock,
           revertReason,
           balancesBefore: before,
           balancesAfter: before,
@@ -356,14 +518,13 @@ export async function POST(req: Request) {
       }
     }
 
-    // Happy path: all 3 signed, not revoked, not tampered -> broadcast 1 atomic relayer tx
     if (limited(`demo-tx:${ip}`, 8)) return NextResponse.json({ error: "On-chain demo rate limit hit. Wait a minute." }, { status: 429 });
     if (demoInFlight) return NextResponse.json({ error: "Another demo transaction is settling. Retry in a few seconds." }, { status: 409 });
 
     demoInFlight = true;
     let demoSlotClaimed = false;
     try {
-      const before = await balances(client, addrs, cfg.merchant);
+      const before = await balances(client, builtInAddrs, cfg.merchant);
       const call = { account: cfg.relayer, address: cfg.contract, abi: zeroLockSplitAbi, functionName: "settlePool", args: [staged.pool, contractPledges] } as const;
       await client.simulateContract(call);
       if (!claimDemoSlot()) return NextResponse.json({ error: "Demo daily transaction limit reached." }, { status: 429 });
@@ -373,7 +534,7 @@ export async function POST(req: Request) {
       const receipt = await client.waitForTransactionReceipt({ hash: txHash });
       if (receipt.status !== "success") throw new Error("Settlement transaction reverted on-chain.");
       staged.settled = true;
-      const after = await balances(client, addrs, cfg.merchant);
+      const after = await balances(client, builtInAddrs, cfg.merchant);
       return NextResponse.json({
         scenario: "settle",
         blocked: false,
@@ -382,6 +543,7 @@ export async function POST(req: Request) {
         blockNumber: receipt.blockNumber.toString(),
         agentsOnly: staged.pool.agentsOnly,
         targetTotal: formatUnits(staged.pool.targetAmount, TUSD8_DECIMALS),
+        participantCount: active.length,
         balancesBefore: before,
         balancesAfter: after,
         staged: serializeStaged(staged),
