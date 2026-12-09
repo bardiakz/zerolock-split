@@ -42,7 +42,7 @@ export function HomeDemos() {
         >
           <span style={{ fontWeight: 600 }}>Demo 1 · 3-Agent Swarm (No Wallet Needed)</span>
           <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            1-click full flow: signs 3 off-chain pledges + settles 1 atomic tx
+            Interactive flow: customize target/shares, sign off-chain, revoke, or settle in 1 tx
           </span>
         </button>
 

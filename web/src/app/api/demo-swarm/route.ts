@@ -212,6 +212,7 @@ export async function POST(req: Request) {
     agentIndex?: number | "all";
     builtInShares?: unknown;
     customParticipants?: unknown;
+    targetAmount?: unknown;
     payer?: string;
     signature?: string;
     txHash?: string;
@@ -273,7 +274,17 @@ export async function POST(req: Request) {
       if (draft.length === 0 || draft.length > 25) {
         return NextResponse.json({ error: "Pool must include between 1 and 25 participants with non-zero shares." }, { status: 400 });
       }
-      const targetAmount = draft.reduce((sum, p) => sum + p.amount, 0n);
+      const sumShares = draft.reduce((sum, p) => sum + p.amount, 0n);
+      let targetAmount = sumShares;
+      if (body.targetAmount !== undefined && body.targetAmount !== null && body.targetAmount !== "") {
+        if (!isUint(body.targetAmount)) {
+          return NextResponse.json({ error: "Invalid pool target amount." }, { status: 400 });
+        }
+        targetAmount = BigInt(body.targetAmount);
+        if (targetAmount > MAX_CUSTOM_SHARE * 25n) {
+          return NextResponse.json({ error: "Pool target exceeds demo maximum." }, { status: 400 });
+        }
+      }
       if (targetAmount < MIN_TARGET_AMOUNT) {
         return NextResponse.json({ error: "Total pool target must be at least 0.001 tUSD8." }, { status: 400 });
       }
@@ -476,7 +487,8 @@ export async function POST(req: Request) {
 
     const revokedEntry = staged.participants.find((p) => p.revoked);
     const tamper = Boolean(body.tamperMerchant);
-    const shouldSimulateReject = tamper || Boolean(revokedEntry) || active.length < staged.participants.length;
+    const signedSum = active.reduce((sum, p) => sum + p.amount, 0n);
+    const shouldSimulateReject = tamper || Boolean(revokedEntry) || active.length < staged.participants.length || signedSum !== staged.pool.targetAmount;
 
     if (shouldSimulateReject) {
       try {

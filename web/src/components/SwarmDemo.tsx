@@ -128,6 +128,8 @@ function parseShareOrNull(raw: string): bigint | null {
 
 export function SwarmDemo() {
   const [builtInShares, setBuiltInShares] = useState<[string, string, string]>(["0.01", "0.01", "0.01"]);
+  const [targetStr, setTargetStr] = useState("0.03");
+  const [manualTarget, setManualTarget] = useState(false);
   const [customAgents, setCustomAgents] = useState<CustomAgent[]>([]);
   const [newAgentName, setNewAgentName] = useState("");
   const [copiedAddr, setCopiedAddr] = useState<string | null>(null);
@@ -145,6 +147,17 @@ export function SwarmDemo() {
     () => createPublicClient({ chain: aevumTestnet, transport: http() }),
     []
   );
+
+  const sumSharesUnits = useMemo(() => {
+    let total = 0n;
+    for (const s of builtInShares) total += parseShareOrNull(s) ?? 0n;
+    for (const ca of customAgents) if (ca.included) total += parseShareOrNull(ca.shareStr) ?? 0n;
+    return total;
+  }, [builtInShares, customAgents]);
+
+  useEffect(() => {
+    if (!manualTarget) setTargetStr(formatUnits(sumSharesUnits, TUSD8_DECIMALS));
+  }, [manualTarget, sumSharesUnits]);
 
   // Load saved browser-local custom agents after hydration
   useEffect(() => {
@@ -223,6 +236,11 @@ export function SwarmDemo() {
         parsedCustom.push({ address: ca.address, amount: val.toString() });
       }
 
+      const parsedTarget = manualTarget ? parseShareOrNull(targetStr) : null;
+      if (manualTarget && (parsedTarget === null || parsedTarget <= 0n)) {
+        setErr("Invalid custom Pool Target amount.");
+        return;
+      }
       setBusy("Staging fresh poolId on Aevum (0 gas)…");
       setErr(null);
       setResult(null);
@@ -232,7 +250,7 @@ export function SwarmDemo() {
         const res = await fetch("/api/demo-swarm", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "create", builtInShares: parsedBuiltIn, customParticipants: parsedCustom }),
+          body: JSON.stringify({ action: "create", builtInShares: parsedBuiltIn, customParticipants: parsedCustom, ...(parsedTarget !== null ? { targetAmount: parsedTarget.toString() } : {}) }),
         });
         const data = (await res.json()) as { staged?: StagedPoolView; error?: string };
         if (!res.ok || !data.staged) throw new Error(data.error ?? "Failed to stage pool.");
@@ -244,7 +262,7 @@ export function SwarmDemo() {
         setBusy(null);
       }
     },
-    [builtInShares, customAgents]
+    [builtInShares, customAgents, manualTarget, targetStr]
   );
 
   useEffect(() => {
@@ -449,12 +467,13 @@ export function SwarmDemo() {
   const targetUnits = staged ? BigInt(staged.targetAmount) : 0n;
   const anyRevoked = Boolean(staged?.participants.some((p) => p.revoked));
   const meetsGateMin = targetUnits >= GATE_MIN_AMOUNT;
+  const amountMismatch = signedUnits !== targetUnits;
   const canSettle = Boolean(staged && !staged.settled && !dirtyConfig && signedCount > 0 && busy === null);
 
   let settleBtnLabel = `Settle ${totalParticipants}-Agent Pool Atomically (${staged?.targetTotal ?? "0.03"} tUSD8 · 1 Tx)`;
   let settleBtnClass = "btn big";
   if (dirtyConfig) {
-    settleBtnLabel = "Click 'Apply Shares (New Pool)' above to lock your updated amounts";
+    settleBtnLabel = "Click 'Apply Pool (New ID)' above to lock your updated target/shares";
     settleBtnClass = "btn big secondary";
   } else if (signedCount === 0) {
     settleBtnLabel = "Sign at least 1 agent above to test settlement";
@@ -464,8 +483,8 @@ export function SwarmDemo() {
   } else if (anyRevoked) {
     settleBtnLabel = "Test Settlement After Revoke (Expect Atomic Rollback)";
     settleBtnClass = "btn big warn";
-  } else if (signedCount < totalParticipants) {
-    settleBtnLabel = `Test Incomplete Pool (${signedCount}/${totalParticipants} Signed · Expect TargetMismatch)`;
+  } else if (signedCount < totalParticipants || amountMismatch) {
+    settleBtnLabel = `Test Incomplete Pool (${formatUnits(signedUnits, TUSD8_DECIMALS)} / ${staged?.targetTotal} tUSD8 · Expect TargetMismatch)`;
     settleBtnClass = "btn big secondary";
   }
 
@@ -503,7 +522,7 @@ export function SwarmDemo() {
             disabled={busy !== null || !d?.enabled}
             onClick={() => createPool()}
           >
-            {dirtyConfig ? "Apply Shares (New Pool)" : "↻ New Pool"}
+            {dirtyConfig ? "Apply Pool (New ID)" : "↻ New Pool"}
           </button>
         </div>
       </div>
@@ -511,22 +530,51 @@ export function SwarmDemo() {
       {staged && (
         <div className="stack" style={{ gap: 8 }}>
           <div className="row-between">
-            <span className="mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              Pool: <strong style={{ color: "var(--text)" }}>{short(staged.poolId)}</strong> · Target:{" "}
-              <strong style={{ color: "var(--text)" }}>{staged.targetTotal} tUSD8</strong>{" "}
+            <span className="mono" style={{ fontSize: 12, color: "var(--text-muted)", display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+              <span>Pool: <strong style={{ color: "var(--text)" }}>{short(staged.poolId)}</strong></span>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <span>Target</span>
+                <input
+                  aria-label="Pool target in tUSD8"
+                  value={targetStr}
+                  disabled={busy !== null}
+                  onChange={(e) => {
+                    setManualTarget(true);
+                    setTargetStr(e.target.value);
+                    setDirtyConfig(true);
+                  }}
+                  style={smallInputStyle}
+                />
+                <span>tUSD8</span>
+              </label>
+              {manualTarget && (
+                <button
+                  type="button"
+                  className="btn ghost small"
+                  style={{ minHeight: 24, padding: "2px 8px", fontSize: 11 }}
+                  disabled={busy !== null}
+                  onClick={() => {
+                    setManualTarget(false);
+                    setTargetStr(formatUnits(sumSharesUnits, TUSD8_DECIMALS));
+                    setDirtyConfig(true);
+                  }}
+                >
+                  = Sum ({formatUnits(sumSharesUnits, TUSD8_DECIMALS)})
+                </button>
+              )}
               <span style={{ color: meetsGateMin ? "var(--good)" : "var(--warn)" }}>
                 ({meetsGateMin ? "Unlocks 402 Gate" : "Under 0.03 · 402 Rejects"})
               </span>
             </span>
-            <span className="mono" style={{ fontSize: 12, color: signedCount === totalParticipants ? "var(--good)" : "var(--text-muted)" }}>
+            <span className="mono" style={{ fontSize: 12, color: !amountMismatch ? "var(--good)" : "var(--text-muted)" }}>
               {signedCount}/{totalParticipants} signed ({formatUnits(signedUnits, TUSD8_DECIMALS)} / {staged.targetTotal} tUSD8 · 0 locked)
             </span>
           </div>
           <div className="progress" aria-label="Off-chain pledge progress">
             <span
               style={{
-                width: `${totalParticipants > 0 ? (signedCount / totalParticipants) * 100 : 0}%`,
-                background: anyRevoked ? "var(--warn)" : signedCount === totalParticipants ? "var(--good)" : "var(--accent)",
+                width: `${targetUnits > 0n ? Math.min(100, Number((signedUnits * 100n) / targetUnits)) : 0}%`,
+                background: anyRevoked ? "var(--warn)" : !amountMismatch ? "var(--good)" : "var(--accent)",
               }}
             />
           </div>
