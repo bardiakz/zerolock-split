@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="web/public/logo.jpg" alt="ZeroLock Split" width="120" />
+</p>
+
 # ZeroLock Split
 
 **Zero-custody N-to-1 stablecoin pooling and AI-agent crowdfunding on QDay Aevum Testnet (`44005`).**
