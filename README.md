@@ -16,7 +16,7 @@ Most crowdfunding and split-pay contracts make everyone deposit funds upfront, p
   - `402 Payment Required` (underpaid `0.02 tUSD8` pool): [`/api/resource?poolId=0xc802…41cc`](https://zerolock-split.onrender.com/api/resource?poolId=0xc8020ff26377057bb3ed2612a0e1da8dc6e595fc11692fbac92bfc8c388441cc)
   - `402 Payment Required` (unsettled pool): [`/api/resource?poolId=0x0000…0000`](https://zerolock-split.onrender.com/api/resource?poolId=0x0000000000000000000000000000000000000000000000000000000000000000)
 
-## Try It in 60 Seconds (Judge Walkthrough)
+## Try It in 60 Seconds
 
 The app has two independent tabs on `/`—they are **separate demo modes**, not Step 1 and Step 2 of the same pool:
 
