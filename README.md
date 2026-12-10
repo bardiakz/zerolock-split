@@ -38,12 +38,12 @@ The app has two independent tabs on `/`—they are **separate demo modes**, not 
 
 ## Quick FAQ
 
-- **Wait—only 1 transaction settles all 3 agents?** Yes. Signing happens off-chain, and `settlePool()` bundles every signed EIP-3009 authorization into a single atomic transaction paid for by the relayer. Each `Settled` row on `/activity` is 1 transaction.
+- **Only 1 transaction settles all 3 agents?** Yes. Signing happens off-chain, and `settlePool()` bundles every signed EIP-3009 authorization into a single atomic transaction paid for by the relayer. Each `Settled` row on `/activity` is 1 transaction.
 - **Why does "Revoke On-Chain" require `tQDAY` when signing is gasless?** Because `revokePledge` checks `msg.sender` on-chain so nobody can cancel your pledge for you. Payers need `0 tQDAY` to sign and settle; they only need `tQDAY` if they want to broadcast an on-chain veto.
 - **Why did a settled `0.02 tUSD8` pool return `402 Payment Required`?** The demo resource gate checks both the recipient (`DEMO_MERCHANT_ADDRESS`) and a minimum payout of `0.03 tUSD8` (`30,000` units). A valid `0.02 tUSD8` settlement still gets a `402` explaining that it fell below the gate price—and `/activity` marks those rows as `Test 402 Reject ↗`.
 - **Where do custom agent private keys live?** Strictly in your browser's `localStorage`. Custom agents sign EIP-3009 messages locally in the browser and only send the resulting signature to the relayer.
 
-## What We Built (On Top of Aevum Starter Kit)
+## What was Built (On Top of Aevum Starter Kit)
 
 - `contracts/src/ZeroLockSplit.sol` (v2): Atomic N-to-1 EIP-3009 settlement, 3-slot packed `SettlementReceipt`, `MAX_PLEDGES = 25`, `feeBps <= 500`, merchant self/token guards, `revokePledge`, and `registerAgent` / `deactivateAgent`.
 - `contracts/test/`: **23 unit tests** (including 256-run fuzzing) + **4 live Aevum fork tests** against real `tUSD8`.
